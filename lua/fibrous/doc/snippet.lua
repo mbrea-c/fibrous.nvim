@@ -30,7 +30,7 @@ local M = {}
 
 -- Threaded onto the outer col, shared with ui.diff (the two components are
 -- the same chrome around different bodies).
-M.PASS = { "style", "grow", "width", "height", "min_width", "max_width", "align_self", "on_key" }
+M.PASS = { "style", "grow", "width", "height", "min_width", "max_width", "align_self", "on_key", "widget_mode_target" }
 
 --- Copy the pass-through props onto `vnode` and return it.
 ---@param vnode table

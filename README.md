@@ -50,6 +50,12 @@ place. `<CR>` activates and can focus a child. A focused container navigates
 its own controls. Text inputs and raw buffers keep their editing keys, and
 Normal-mode `<Esc>` returns from a child to its parent.
 
+Set `props.widget_mode_target = true` on a rendered node to make it a stop,
+for example a message or section heading. Set it to `false` to skip the node
+while keeping its children and inline links reachable. Omit the prop for
+automatic targeting of controls. Widget navigation is independent of hover,
+activation and Flash. A custom component can forward the prop to its root.
+
 A green `WIDGET` label marks the view with active widget navigation. In a
 bordered popup it sits at the top right of the frame, including while a nested
 list has focus. When no enclosing border has room for a title, the label uses

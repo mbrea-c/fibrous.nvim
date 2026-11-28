@@ -1981,10 +1981,11 @@ function M.attach(host, root_winid, opts)
 	local function visit_subwindow(node, visit)
 		local entry = node.fiber and floats[node.fiber.instance]
 		if not entry or entry.dead or node.subwin == "popup" or not vim.api.nvim_win_is_valid(entry.winid) then return end
-		if not entry.child_target then
+		local own_target = node.props.widget_mode_target
+		if own_target == true or (not entry.child_target and own_target ~= false) then
 			visit(node, clip.visible(node), nil, node.content)
-			return
 		end
+		if not entry.child_target then return end
 		local c = node.content
 		local dx = c.x - (entry.leftcol or 0)
 		local dy = c.y - ((entry.base or 1) - 1)
@@ -2003,8 +2004,8 @@ function M.attach(host, root_winid, opts)
 				found = true
 				visit(child, mapped, run, content and project(content))
 			end
-		end, entry.child_manager and entry.child_manager.visit_subwindow)
-		if not found then visit(node, clip.visible(node), nil, node.content) end
+		end, entry.child_manager and entry.child_manager.visit_subwindow, true)
+		if not found and own_target == nil then visit(node, clip.visible(node), nil, node.content) end
 	end
 
 	-- ── Interactive target geometry (fibrous.targets / flash) ───────────────────

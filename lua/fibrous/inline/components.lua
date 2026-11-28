@@ -356,6 +356,7 @@ function M.dropdown(ctx, props)
     props = {
       value = props.value or "",
       singleline = true,
+      widget_mode_target = props.widget_mode_target,
       width = math.max(field_w - (arrow_w or 0), 1),
       height = 1,
       theme = theme_key(props, "dropdown"),

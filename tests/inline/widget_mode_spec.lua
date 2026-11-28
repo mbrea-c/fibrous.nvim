@@ -72,6 +72,40 @@ describe("widget mode", function()
     b.unmount()
     a.unmount()
   end)
+  it("forwards widget overrides through dropdowns, code blocks and nested containers", function()
+    local h = view({ item("start"),
+      { comp = ui.dropdown, props = { options = { "one" }, widget_mode_target = false } },
+      { comp = ui.container, props = { height = 2, widget_mode_target = false },
+        children = { gap("inert"), { comp = ui.code, props = { code = "code", line_numbers = false, widget_mode_target = true } } } },
+      item("last") })
+    press("<Leader>wj")
+    local first = vim.trim(vim.api.nvim_get_current_line())
+    press("j")
+    local second = vim.trim(vim.api.nvim_get_current_line())
+    h.unmount()
+    assert.equal("code", first)
+    assert.equal("last", second)
+  end)
+
+  it("lets a component opt in or out independently of Flash and its children", function()
+    local card = { comp = ui.col, props = { role = "button", widget_mode_target = false },
+      children = { gap("card"), item("child") } }
+    local h = view({ item("start"), { comp = ui.markdown, props = { text = "heading", widget_mode_target = true } },
+      card, item("last") })
+    press("<Leader>wj")
+    local heading = pos()
+    press("j")
+    local child = pos()
+    local flash_rows = {}
+    for _, target in ipairs(require("fibrous.targets").targets({ winid = h.winid })) do
+      flash_rows[#flash_rows + 1] = target.pos[1]
+    end
+    h.unmount()
+    assert.same({ 2, 0 }, heading)
+    assert.same({ 4, 0 }, child)
+    assert.same({ 1, 3, 4, 5 }, flash_rows)
+  end)
+
   it("applies a preexisting preference to a newly mounted buffer before its first motion", function()
     vim.cmd.FibrousToggleWidgetMode()
     local app_calls = 0

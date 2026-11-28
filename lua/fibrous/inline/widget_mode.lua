@@ -250,7 +250,7 @@ function M.attach(winid, target, subwins, cursor_cell, group)
         first_fragment[node] = spans
         spans[run.id] = spans[run.id] or part
       end
-    end, subwins and subwins.visit_subwindow)
+    end, subwins and subwins.visit_subwindow, true)
     local old_y, old_x = y, x
     for _ = 1, count do
       local hit_x, hit_y = nearest(boxes, x, y, key, preferred)

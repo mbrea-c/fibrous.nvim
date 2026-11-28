@@ -27,6 +27,16 @@ describe("auto visibility in a scroll column", function()
     end)
   end)
 
+  it("keeps adjacent visible entries navigable across a tall item and filtered rows", function()
+    local m = require("fibrous.inline.visibility").new({ estimate = 1, overscan = 2 })
+    m:measure(4, 200)
+    m:measure(3, 0)
+    m:measure(5, 0)
+    m.top, m.height = 70, 12
+    local first, last = m:range(8)
+    assert.same({ 2, 6 }, { first, last })
+  end)
+
   it("indexes unvisited items by intrinsic height and remembers measured heights", function()
     local m = require("fibrous.inline.visibility").new({ estimate = 3, gap = 1 })
     m.count = 50000

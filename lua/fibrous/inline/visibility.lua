@@ -107,14 +107,29 @@ function M:invalidate()
 	self.heights, self.sums = {}, {}
 end
 
+-- Keep a neighbour beyond each viewport edge even if a very tall item uses
+-- the entire row overscan. Looking up its boundary skips zero-height items.
+local function band(self, top, height, pad)
+	if self.count == 0 then return 1, 0 end
+	local bottom = top + height - 1
+	local first = self:item(math.max(0, top - pad))
+	local last = self:item(bottom + pad)
+	if first > 1 and self:offset(first) > top then
+		first = self:item(math.max(0, self:offset(first - 1) - 1))
+	end
+	if last < self.count and self:offset(last - 1) <= bottom then
+		last = self:item(self:offset(last))
+	end
+	return first, last
+end
+
 function M:range(count)
 	assert(count >= 0 and count <= 2 ^ 30 and count % 1 == 0, "invalid item count")
 	self.count = count
 	local total = math.max(0, self:offset(count) - self.gap)
 	local top = self.tail and math.max(0, total - self.height) or math.min(self.top, math.max(0, total - 1))
 	local pad = self.overscan or (2 * self.height)
-	local first = self:item(math.max(0, top - pad))
-	local last = count == 0 and 0 or self:item(top + self.height + pad - 1)
+	local first, last = band(self, top, self.height, pad)
 	self.first, self.last = first, last
 	return first, last
 end
@@ -128,8 +143,7 @@ function M:refresh()
 	local total = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(self.win))
 	self.top, self.height, self.tail = view.topline - 1, height, view.topline + height - 1 >= total
 	local guard = self.overscan and math.floor(self.overscan / 2) or height
-	local lo = self:item(math.max(0, self.top - guard))
-	local hi = self:item(self.top + height + guard - 1)
+	local lo, hi = band(self, self.top, height, guard)
 	if self.count > 0 and self.notify and (lo < self.first or hi > self.last) then
 		self.notify()
 	end

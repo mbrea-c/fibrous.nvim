@@ -75,15 +75,18 @@ end
 ---@param tree table?
 ---@param visit fun(node: table, box: table, run?: table, content?: table)
 ---@param subwindow? fun(node: table, visit: function)
-function M.visit_boxes(tree, visit, subwindow)
+---@param widget_mode? boolean Honor widget-only overrides when walking for cursor navigation.
+function M.visit_boxes(tree, visit, subwindow, widget_mode)
   local function walk(node)
     local visible = node.rect and clip.visible(node)
     if visible and (visible.w <= 0 or visible.h <= 0) then return end
     if node.subwin then
       if subwindow then subwindow(node, visit) end
-    elseif node.props and node.props.role then
+    elseif node.props then
+      local target = node.props.role
+      if widget_mode and node.props.widget_mode_target ~= nil then target = node.props.widget_mode_target end
       local box = visible or node.content
-      if box then visit(node, box, nil, node.content) end
+      if target and box then visit(node, box, nil, node.content) end
     end
     if node.kind == "text" and node.line_runs then
       for li, runs in ipairs(node.line_runs) do
