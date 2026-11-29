@@ -55,7 +55,7 @@ local M = {}
 ---@class SubwinManager
 ---@field sync fun(damage?: { top: integer, bot: integer }|false)  reconcile floats against host.subwins and reposition them; damage = the flush's spliced rows (false: none, nil: assume all)
 ---@field enter_at fun(row: integer, x: integer, insert?: boolean): boolean  focus the subwindow at root cell (row, x), in insert mode when `insert` and the policy allows; false if none there
----@field activate_at fun(row: integer, x: integer, via_click?: boolean): boolean  focus the subwindow at (row, x) AND run its interaction once (press a role / hop deeper) — one-keystroke activation across the boundary; false if none there
+---@field activate_at fun(row: integer, x: integer, via_click?: boolean, widget_key?: boolean): boolean  focus the subwindow at (row, x) AND run its interaction once (press a role / hop deeper) — one-keystroke activation across the boundary; false if none there
 ---@field hover_at fun(row: integer, x: integer): InteractHandle?  drive hover at the parent cursor and return the child interaction there, if any
 ---@field visit_subwindow fun(node: table, visit: fun(node: table, box: table, run?: table, content?: table))  project the subwindow's widget boxes into parent coordinates
 ---@field clear_hover fun()  drop any parent-driven container hover
@@ -1906,14 +1906,15 @@ function M.attach(host, root_winid, opts)
 	-- of containers deep is one <CR>. Over the float's blank padding (past its
 	-- content) we still focus it but DON'T press — the cursor there clamps onto
 	-- the last line, which must not be activated from the dead space below it.
-	local function activate_at(row, x, via_click)
+	local function activate_at(row, x, via_click, widget_key)
 		for _, entry in pairs(floats) do
 			local r = clip.visible(entry.node, entry.node.rect or entry.node.content)
 			if row >= r.y and row < r.y + r.h and x >= r.x and x < r.x + r.w then
 				local _, _, content = translate(entry, row, x)
 				local ok = enter(entry, row, x, via_click)
-				if ok and content and entry.child_interact then
-					entry.child_interact.activate(true, via_click)
+				-- Widget Return stops at an opaque container when it crosses the boundary.
+				if ok and content and entry.child_interact and not (widget_key and entry.node.props.widget_mode_opaque) then
+					entry.child_interact.activate(true, via_click, widget_key)
 				end
 				return ok
 			end
@@ -1955,6 +1956,7 @@ function M.attach(host, root_winid, opts)
 			if entry.child_interact and vim.api.nvim_win_is_valid(entry.winid) then
 				local r = clip.visible(entry.node, entry.node.rect or entry.node.content)
 				if row >= r.y and row < r.y + r.h and x >= r.x and x < r.x + r.w then
+					if entry.node.props.widget_mode_opaque and vim.w.fibrous_widget_mode then break end
 					-- over the float's blank padding (past its content) counts as
 					-- "no target": don't hover the last line the cursor clamps to.
 					local l, cl, content = translate(entry, row, x)
@@ -1982,10 +1984,11 @@ function M.attach(host, root_winid, opts)
 		local entry = node.fiber and floats[node.fiber.instance]
 		if not entry or entry.dead or node.subwin == "popup" or not vim.api.nvim_win_is_valid(entry.winid) then return end
 		local own_target = node.props.widget_mode_target
-		if own_target == true or (not entry.child_target and own_target ~= false) then
+		local show_children = entry.child_target and not node.props.widget_mode_opaque
+		if own_target == true or (not show_children and own_target ~= false) then
 			visit(node, clip.visible(node), nil, node.content)
 		end
-		if not entry.child_target then return end
+		if not show_children then return end
 		local c = node.content
 		local dx = c.x - (entry.leftcol or 0)
 		local dy = c.y - ((entry.base or 1) - 1)

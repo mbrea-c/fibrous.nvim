@@ -207,7 +207,7 @@ end
 ---@field update_at fun(row: integer, x: integer)  re-evaluate hover at a parent-DRIVEN pointer (buffer row / display cell, 0-indexed) without touching this surface's real cursor
 ---@field reanchor fun(damage: any)  after a flush, put the cursor back on its anchored keyed entry (no-op when damage is false/nil or the surface is unfocused)
 ---@field recapture fun()  re-capture the anchor at the current cursor NOW (subwin.enter calls this after placing the cursor, before any CursorMoved can run)
----@field activate fun(enter_subwins: boolean, via_click?: boolean, widget_space?: boolean)  run activation at the current cursor (roles + subwindow entry); a parent delegates into this after focusing the layer
+---@field activate fun(enter_subwins: boolean, via_click?: boolean, widget_key?: boolean)  run activation at the current cursor (roles + subwindow entry); a parent delegates into this after focusing the layer
 ---@field clear_hover fun()  drop this layer's hover (and any it drives in nested containers)
 ---@field teardown fun()
 
@@ -843,7 +843,7 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
   -- a button in a container is pressed in ONE <CR> (focus crosses in, the
   -- container's layer presses the role or hops into a nested subwindow) — no
   -- more "one <CR> to enter, one to act" at each level.
-  local function activate(enter_subwins, via_click, widget_space)
+  local function activate(enter_subwins, via_click, widget_key)
     local source = via_click and "mouse" or "key"
     -- Mouse activation acts where the POINTER is. Normally the same cell as
     -- the cursor (the click that got us here just moved it), but a parked
@@ -862,7 +862,7 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
     if not row then
       row, x = cursor_cell()
     end
-    if widget_space and subwins and row then
+    if widget_key and not enter_subwins and subwins and row then
       local child = subwins.hover_at(row, x)
       if child then
         child.activate(false, false, true)
@@ -870,7 +870,7 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
       end
     end
     if enter_subwins and subwins then
-      if row and subwins.activate_at(row, x, via_click) then
+      if row and subwins.activate_at(row, x, via_click, widget_key) then
         return
       end
     end
@@ -1079,8 +1079,7 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
 
   local maps = { "<CR>", "<Space>" }
   vim.keymap.set("n", "<CR>", function()
-    widget_mode.snap()
-    activate(true)
+    activate(true, false, widget_mode.snap())
   end, { buffer = bufnr, nowait = true, desc = "fibrous: activate" })
   vim.keymap.set("n", "<Space>", function()
     activate(false, false, widget_mode.snap())

@@ -56,6 +56,12 @@ while keeping its children and inline links reachable. Omit the prop for
 automatic targeting of controls. Widget navigation is independent of hover,
 activation and Flash. A custom component can forward the prop to its root.
 
+A container normally exposes its visible children to widget navigation in the
+parent. Set `props.widget_mode_opaque = true` on `ui.container` to make it
+one stop. Return focuses the container, where its children become reachable.
+Escape returns to the parent. Set `widget_mode_target = false` as well to skip
+the entire container from the parent. Mouse clicks and Flash keep their usual behavior.
+
 A green `WIDGET` label marks the view with active widget navigation. In a
 bordered popup it sits at the top right of the frame, including while a nested
 list has focus. When no enclosing border has room for a title, the label uses

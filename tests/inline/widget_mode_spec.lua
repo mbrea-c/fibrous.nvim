@@ -472,6 +472,83 @@ describe("widget mode", function()
     handle.unmount()
   end)
 
+  it("treats an opaque container as one stop until Return enters it", function()
+    local presses = 0
+    local h = view({ item("top"), { comp = ui.container, props = { height = 3, widget_mode_opaque = true },
+      children = { item("first", function() presses = presses + 1 end), gap("gap"), item("last") } }, item("bottom") })
+    press("<Leader>wjj")
+    local after = pos()
+    press("k<Space>")
+    local before_enter = presses
+    press("<CR>")
+    local inside, on_entry = vim.api.nvim_get_current_win(), presses
+    press("<CR>j")
+    local last = pos()
+    press("<Esc>")
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = h.bufnr })
+    local back, parent = pos(), vim.api.nvim_get_current_win()
+    h.unmount()
+    assert.same({ 5, 0 }, after)
+    assert.equal(0, before_enter)
+    assert.is_true(inside ~= h.winid)
+    assert.equal(0, on_entry)
+    assert.equal(1, presses)
+    assert.same({ 3, 0 }, last)
+    assert.equal(h.winid, parent)
+    assert.same({ 2, 0 }, back)
+  end)
+
+  it("crosses transparent ancestors and enters each opaque boundary separately", function()
+    local presses = 0
+    local nested = item("inner", function() presses = presses + 1 end)
+    for _, opaque in ipairs({ true, true, false }) do
+      nested = { comp = ui.container, props = { height = 2, widget_mode_opaque = opaque }, children = { nested } }
+    end
+    local h = view({ item("start"), nested })
+    press("<Leader>wj<Space><CR>")
+    local outer, entered_outer = vim.api.nvim_get_current_win(), presses
+    press("<CR>")
+    local inner, entered_inner = vim.api.nvim_get_current_win(), presses
+    press("<CR><Esc>")
+    local parent = vim.api.nvim_get_current_win()
+    h.unmount()
+    assert.equal(0, entered_outer)
+    assert.equal(0, entered_inner)
+    assert.is_true(inner ~= outer)
+    assert.equal(outer, parent)
+    assert.equal(1, presses)
+  end)
+
+  it("keeps controls reachable by Flash and mouse through an opaque container", function()
+    local pressed, child_win
+    local h = view({ item("top"), { comp = ui.container,
+      props = { height = 2, widget_mode_opaque = true, on_create = function(_, win) child_win = win end },
+      children = { gap("gap"), item("child", function(_, source) pressed = source end) } } })
+    press("<Leader>w")
+    local flash = require("fibrous.targets").targets({ winid = child_win })
+    local reachable = vim.iter(flash):any(function(t) return t.pos[1] == 2 and t.role == "button" end)
+    vim.api.nvim_win_set_cursor(h.winid, { 3, 0 })
+    press("<LeftRelease>")
+    h.unmount()
+    assert.is_true(reachable)
+    assert.equal("mouse", pressed)
+  end)
+
+  it("can skip both an opaque container and its children while retaining ordinary activation", function()
+    local pressed
+    local h = view({ item("top"), { comp = ui.container,
+      props = { height = 2, widget_mode_opaque = true, widget_mode_target = false },
+      children = { item("first", function(_, source) pressed = source end) } }, item("bottom") })
+    press("<Leader>wj")
+    local next_stop = pos()
+    press("<Leader>w")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    press("<CR>")
+    h.unmount()
+    assert.same({ 4, 0 }, next_stop)
+    assert.equal("key", pressed)
+  end)
+
   it("navigates controls inside a container while focus stays on the root", function()
     local pressed = 0
     local button = { comp = ui.button, props = { label = "inside", on_press = function() pressed = pressed + 1 end } }
