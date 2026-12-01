@@ -69,24 +69,33 @@ function M.visible_range(winid)
   return info.topline, info.botline
 end
 
+-- A branch is one child of a row or column with multiple children. Single-child
+-- wrappers share their parent's path. Allocate paths only for directional moves.
+---@class WidgetNavBranch
+---@field parent? WidgetNavBranch
+---@field depth integer
+---@field axis? string
+---@field index? integer
+
 -- Walk the laid-out interactive geometry in display cells. Each fragment of a
 -- wrapped link carries the same (node, run.id). Consumers decide whether they
 -- need every fragment or just the first one that resolves to a visible cell.
 ---@param tree table?
----@param visit fun(node: table, box: table, run?: table, content?: table)
----@param subwindow? fun(node: table, visit: function)
+---@param visit fun(node: table, box: table, run?: table, content?: table, branch?: WidgetNavBranch)
+---@param subwindow? fun(node: table, visit: function, branch?: WidgetNavBranch)
 ---@param widget_mode? boolean Honor widget-only overrides when walking for cursor navigation.
-function M.visit_boxes(tree, visit, subwindow, widget_mode)
-  local function walk(node)
+---@param root_branch? WidgetNavBranch Pass a depth-zero root to collect layout ancestry.
+function M.visit_boxes(tree, visit, subwindow, widget_mode, root_branch)
+  local function walk(node, branch)
     local visible = node.rect and clip.visible(node)
     if visible and (visible.w <= 0 or visible.h <= 0) then return end
     if node.subwin then
-      if subwindow then subwindow(node, visit) end
+      if subwindow then subwindow(node, visit, branch) end
     elseif node.props then
       local target = node.props.role
       if widget_mode and node.props.widget_mode_target ~= nil then target = node.props.widget_mode_target end
       local box = visible or node.content
-      if target and box then visit(node, box, nil, node.content) end
+      if target and box then visit(node, box, nil, node.content, branch) end
     end
     if node.kind == "text" and node.line_runs then
       for li, runs in ipairs(node.line_runs) do
@@ -95,15 +104,23 @@ function M.visit_boxes(tree, visit, subwindow, widget_mode)
           local w = width.str(run.text)
           if run.id and (run.on_click or run.role) then
             local box = clip.visible(node, { x = x, y = node.content.y + li - 1, w = w, h = 1 })
-            if box.w > 0 and box.h > 0 then visit(node, box, run) end
+            if box.w > 0 and box.h > 0 then visit(node, box, run, nil, branch) end
           end
           x = x + w
         end
       end
     end
-    for _, child in ipairs(node.children or {}) do walk(child) end
+    local children = node.children
+    if children then
+      local split = branch and #children > 1 and (node.kind == "row" or node.kind == "col")
+      for i, child in ipairs(children) do
+        local path = branch
+        if split then path = { parent = branch, depth = branch.depth + 1, axis = node.kind, index = i } end
+        walk(child, path)
+      end
+    end
   end
-  if tree then walk(tree) end
+  if tree then walk(tree, root_branch) end
 end
 
 --- Collect one resolved Flash target per role node or logical span.

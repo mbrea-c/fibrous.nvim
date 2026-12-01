@@ -40,15 +40,17 @@ control after Neovim's mapping timeout. To choose a different shortcut, set
 `vim.g.fibrous_widget_mode_key` to your preferred keys. Set it to `false` for
 command-only use. `:FibrousToggleWidgetMode` is also available for dotfile mappings.
 
-When enabled, `h`, `j`, `k`, and `l` move to the nearest widget in that
-direction on the focused Fibrous canvas. The cursor lands at the top left of
+In widget mode, `j` and `k` follow the current layout column, and `h` and `l`
+follow the current row. At the end of a group, the same key continues into
+the next group in that direction if one exists. Use a sideways key to switch
+between side-by-side columns. The cursor lands at the top left of
 the widget's visible content. On a button it lands on the label, and on a
-wrapped link it lands at the start of the first visible fragment. Vertical
-moves remember the column you aimed at. Counts repeat the move. Other Normal
-motions move first, then snap in the new viewport. `<Space>` activates in
-place. `<CR>` activates and can focus a child. A focused container navigates
-its own controls. Text inputs and raw buffers keep their editing keys, and
-Normal-mode `<Esc>` returns from a child to its parent.
+wrapped link it lands at the start of the first visible fragment. Moves across
+a wide or tall widget remember the column or row you aimed at. Counts repeat
+the move. Other Normal motions move first, then snap in the new viewport.
+`<Space>` activates in place. `<CR>` activates and can focus a child. A focused
+container navigates its own controls. Text inputs and raw buffers keep their
+editing keys, and Normal-mode `<Esc>` returns from a child to its parent.
 
 Set `props.widget_mode_target = true` on a rendered node to make it a stop,
 for example a message or section heading. Set it to `false` to skip the node

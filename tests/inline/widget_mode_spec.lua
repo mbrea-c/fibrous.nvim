@@ -237,6 +237,126 @@ describe("widget mode", function()
     handle.unmount()
   end)
 
+  it("follows its column past staggered neighbors and exits to the footer", function()
+    local left = { comp = ui.col, props = { width = 4 }, children = {
+      item("A"), gap(""), gap(""), gap(""), gap(""), item("B"),
+    } }
+    local right = { comp = ui.col, props = { width = 4 }, children = {
+      gap(""), item("x"), gap(""), gap(""), gap(""), gap(""), item("y"),
+    } }
+    local h = view({ row({ left, right }), item("footer") })
+    press("<Leader>wj")
+    local down = pos()
+    press("j")
+    local footer = pos()
+    press("2k")
+    local up = pos()
+    press("l")
+    local sideways = pos()
+    h.unmount()
+    assert.same({ 6, 0 }, down)
+    assert.same({ 8, 0 }, footer)
+    assert.same({ 1, 0 }, up)
+    assert.same({ 2, 4 }, sideways)
+  end)
+
+  it("holds at the end of a column and switches columns with a sideways key", function()
+    local h = view({ row({
+      { comp = ui.col, props = { width = 3 }, children = { item("A"), item("B") } },
+      { comp = ui.container, props = { width = 4, height = 5 },
+        children = { gap(""), gap(""), item("x"), gap(""), item("y") } },
+    }) })
+    press("<Leader>w5j")
+    local edge = pos()
+    press("l")
+    local across = pos()
+    press("j")
+    local inside = pos()
+    press("k")
+    local back = pos()
+    h.unmount()
+    assert.same({ 2, 0 }, edge)
+    assert.same({ 3, 3 }, across)
+    assert.same({ 5, 3 }, inside)
+    assert.same({ 3, 3 }, back)
+  end)
+
+  it("follows a row past a nearer diagonal control in another row", function()
+    local h = view({
+      row({ item("A"), gap("       "), item("B") }),
+      row({ gap(" "), item("x"), gap("       "), item("y") }),
+    })
+    press("<Leader>wl")
+    local right = pos()
+    press("l")
+    local edge = pos()
+    press("h")
+    local left = pos()
+    press("j")
+    local below = pos()
+    h.unmount()
+    assert.same({ 1, 8 }, right)
+    assert.same(right, edge)
+    assert.same({ 1, 0 }, left)
+    assert.same({ 2, 1 }, below)
+  end)
+
+  it("remembers the aimed row across a tall control", function()
+    local tall = item("T")
+    tall.props.height = 4
+    local stack = function()
+      return { comp = ui.col, props = { width = 4 }, children = {
+        item("a"), gap(""), gap(""), item("b"),
+      } }
+    end
+    local h = view({ row({ stack(), tall, stack() }) })
+    press("<Leader>wj2l")
+    local right = pos()
+    press("2h")
+    local left = pos()
+    h.unmount()
+    assert.same({ 4, 5 }, right)
+    assert.same({ 4, 0 }, left)
+  end)
+
+  it("scrolls to the next widget in its column even when the adjacent column has visible controls", function()
+    local path = vim.fn.tempname()
+    require("fibrous.bench.termdraw").drive({
+      rtp = { vim.fn.getcwd() },
+      init = ([[
+        local ui = require("fibrous.inline.components")
+        local function label(text, target)
+          return { comp = ui.label, props = { text = text, widget_mode_target = target } }
+        end
+        local left, right = {}, {}
+        for i = 1, 24 do
+          left[i] = label(tostring(i), i == 1 or i == 24)
+          right[i] = label("other", true)
+        end
+        local h = require("fibrous.inline.mount").floating(function()
+          return { comp = ui.row, children = {
+            { comp = ui.col, props = { width = 5 }, children = left },
+            { comp = ui.col, children = right },
+          } }
+        end, {}, { width = 20, height = 6, mode = "scroll" })
+        h.focus()
+        vim.keymap.set("n", "Q", function()
+          vim.fn.writefile({ vim.json.encode({
+            vim.api.nvim_win_get_cursor(h.winid), vim.fn.line("w0"),
+          }) }, %q, "a")
+        end)
+      ]]):format(path),
+      steps = { { send = "j", wait_ms = 100 }, { send = "Q", wait_ms = 40 },
+        { send = "k", wait_ms = 100 }, { send = "Q", wait_ms = 40 } },
+    })
+    local seen = vim.tbl_map(vim.json.decode, vim.fn.readfile(path))
+    vim.fn.delete(path)
+    assert.equal(2, #seen)
+    assert.same({ 24, 0 }, seen[1][1])
+    assert.truthy(seen[1][2] > 1)
+    assert.same({ { 1, 0 }, 1 }, seen[2])
+  end)
+
   it("anchors a padded button at its label from either side and after a native motion", function()
     local handle = view({ row({
       item("L"), { comp = ui.button, props = { label = "Wide" } }, item("R"),

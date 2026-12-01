@@ -110,27 +110,69 @@ local function target_at(boxes, x, y)
   end
 end
 
-local function nearest(boxes, x, y, key, preferred)
-  local current = target_at(boxes, x, y)
-  if current and not key then return x, y end
-
-  local vertical = key == "j" or key == "k"
-  local aim = vertical and preferred or x
+-- A native motion has already chosen a cell. Snap by display distance within
+-- its new viewport, independently of the layout branch it came from.
+local function nearest_cell(boxes, x, y)
+  if target_at(boxes, x, y) then return x, y end
   local distance, hit_x, hit_y
   for _, target in ipairs(boxes) do
     local box = target.box
-    local nx, ny = clamp(aim, box.x, box.w), clamp(y, box.y, box.h)
-    local ahead = not key or (key == "j" and ny > y) or (key == "k" and ny < y)
-      or (key == "l" and nx > x) or (key == "h" and nx < x)
-    local same = current and current.node == target.node and current.span == target.span
-    if ahead and not same then
-      local score = (nx - aim) ^ 2 + (ny - y) ^ 2
-      if not distance or score < distance then
-        distance, hit_x, hit_y = score, nx, ny
-      end
+    local nx, ny = clamp(x, box.x, box.w), clamp(y, box.y, box.h)
+    local score = (nx - x) ^ 2 + (ny - y) ^ 2
+    if not distance or score < distance then
+      distance, hit_x, hit_y = score, nx, ny
     end
   end
   return hit_x, hit_y
+end
+
+-- At the fork between two targets, only a row can be crossed horizontally
+-- and only a column vertically. A deeper fork is local to the current group.
+local function branch_rank(from, to, axis, sign)
+  if not from or not to then return 0, 0 end
+  while from.depth > to.depth do from = from.parent end
+  while to.depth > from.depth do to = to.parent end
+  if from == to then return from.depth, 0 end -- nested controls or inline spans
+  while from.parent ~= to.parent do
+    from, to = from.parent, to.parent
+  end
+  local steps = sign * (to.index - from.index)
+  if from.axis == axis and steps > 0 then return from.parent.depth, steps end
+end
+
+-- Finish the local group before looking farther out. Within the next sibling
+-- group, favor the remembered line of travel, then the nearest occupied box.
+local function better(depth, steps, aligned, distance, best)
+  if depth ~= best.depth then return depth > best.depth end
+  if steps ~= best.steps then return steps < best.steps end
+  if aligned ~= best.aligned then return aligned end
+  return distance < best.distance
+end
+
+local function directional(boxes, x, y, key, preferred_x, preferred_y)
+  local current = target_at(boxes, x, y)
+  local vertical = key == "j" or key == "k"
+  local sign = (key == "j" or key == "l") and 1 or -1
+  local axis = vertical and "col" or "row"
+  local aim_x, aim_y = vertical and preferred_x or x, vertical and y or preferred_y
+  local best = { depth = -1 }
+  for _, target in ipairs(boxes) do
+    local box = target.box
+    local nx, ny = clamp(aim_x, box.x, box.w), clamp(aim_y, box.y, box.h)
+    local forward = sign * (vertical and ny - y or nx - x)
+    if forward > 0 and not (current and target.node == current.node and target.span == current.span) then
+      local depth, steps = branch_rank(current and current.branch, target.branch, axis, sign)
+      if depth then
+        local aligned = (vertical and nx == aim_x) or (not vertical and ny == aim_y)
+        local distance = (nx - aim_x) ^ 2 + (ny - aim_y) ^ 2
+        if better(depth, steps, aligned, distance, best) then
+          best.depth, best.steps, best.aligned, best.distance = depth, steps, aligned, distance
+          best.x, best.y = nx, ny
+        end
+      end
+    end
+  end
+  return best.x, best.y
 end
 
 -- Later boxes win hit-testing. A child at the start of a card or an inline
@@ -222,7 +264,7 @@ end
 function M.attach(winid, target, subwins, cursor_cell, group)
   local buf = target.bufnr
   local saved_maps, hide_indicator
-  local preferred, last_x, last_y
+  local preferred_x, preferred_y, last_x, last_y
 
   local outline = require("fibrous.inline.widget_outline").attach(winid, buf)
   local selection, selection_tree, queued, lookup
@@ -285,13 +327,13 @@ function M.attach(winid, target, subwins, cursor_cell, group)
     local y, x = cursor_cell()
     if not y then return end
     local vertical = key == "j" or key == "k"
-    if not vertical or x ~= last_x or y ~= last_y then preferred = x end
+    if not key or x ~= last_x or y ~= last_y then preferred_x, preferred_y = x, y end
 
     local info = vim.fn.getwininfo(winid)[1]
     local viewport = { x = vim.fn.winsaveview().leftcol, y = info.topline - 1,
       w = info.width - info.textoff, h = info.botline - info.topline + 1 }
     local boxes, first_fragment = {}, {}
-    targets.visit_boxes(target.tree, function(node, box, run, content)
+    targets.visit_boxes(target.tree, function(node, box, run, content, branch)
       if box.w <= 0 or box.h <= 0 then return end
       local visible = intersection(box, viewport)
       -- A native motion has already positioned the viewport. Only a directional
@@ -300,20 +342,27 @@ function M.attach(winid, target, subwins, cursor_cell, group)
       local anchor = visible or box
       if content then anchor = intersection(anchor, content) or anchor end
       local part = { rect = box, box = key and box or visible, node = node, span = run and run.id,
-        anchor = anchor, index = #boxes + 1 }
+        branch = branch, anchor = anchor, index = #boxes + 1 }
       boxes[part.index] = part
       if run and visible then
         local spans = first_fragment[node] or {}
         first_fragment[node] = spans
         spans[run.id] = spans[run.id] or part
       end
-    end, subwins and subwins.visit_subwindow, true)
+    end, subwins and subwins.visit_subwindow, true, key and { depth = 0 })
     local old_y, old_x = y, x
     for _ = 1, count do
-      local hit_x, hit_y = nearest(boxes, x, y, key, preferred)
+      local hit_x, hit_y
+      if key then
+        hit_x, hit_y = directional(boxes, x, y, key, preferred_x, preferred_y)
+      else
+        hit_x, hit_y = nearest_cell(boxes, x, y)
+      end
       if not hit_x then break end
       local nx, ny = landing(boxes, first_fragment, hit_x, hit_y)
-      if key and not vertical then preferred = hit_x end
+      if key then
+        if vertical then preferred_y = hit_y else preferred_x = hit_x end
+      end
       if x == nx and y == ny then break end
       x, y = nx, ny
     end
@@ -347,7 +396,7 @@ function M.attach(winid, target, subwins, cursor_cell, group)
   local function leave()
     if not saved_maps then return end
     local restore = saved_maps
-    saved_maps, preferred, last_x, last_y = nil, nil, nil, nil
+    saved_maps, preferred_x, preferred_y, last_x, last_y = nil, nil, nil, nil, nil
     queued, lookup, selection, selection_tree = nil, nil, nil, nil
     outline.clear()
     hide_indicator()
