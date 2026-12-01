@@ -3,6 +3,27 @@
 local width = require("fibrous.inline.width")
 local M = {}
 
+-- Zero-based text origin of a window, before gutters and winbar. Neovim reports
+-- its outer corner, and either axis of a custom float border may be absent.
+function M.text_origin(win, border)
+  local pos = vim.api.nvim_win_get_position(win)
+  if type(border) == "string" then
+    local n = (border ~= "" and border ~= "none") and 1 or 0
+    return { pos[1] + n, pos[2] + n }
+  end
+  if type(border) ~= "table" then
+    return pos
+  end
+  local function thickness(i)
+    local edge = border[i]
+    if type(edge) == "table" then
+      edge = edge[1]
+    end
+    return (type(edge) == "string" and edge ~= "") and 1 or 0
+  end
+  return { pos[1] + thickness(2), pos[2] + thickness(8) }
+end
+
 function M.equal(a, b)
   return a == b or (a ~= nil and b ~= nil and a.x == b.x and a.y == b.y and a.w == b.w and a.h == b.h)
 end

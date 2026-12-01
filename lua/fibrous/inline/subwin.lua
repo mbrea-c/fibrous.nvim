@@ -183,36 +183,8 @@ function M.attach(host, root_winid, opts)
 		return { 0, 0 }
 	end
 
-	-- The root float's TEXT-AREA origin in editor cells.
-	--
-	-- nvim_win_get_position reports a float's OUTER corner — the border, when it
-	-- has one — but the content coordinates added to this origin are relative to
-	-- the text area. Without the inset every subwindow under a bordered floating
-	-- mount lands one row up and one column left, overlapping whatever the tree
-	-- rendered above it.
-	--
-	-- Per axis, not a flat cell: nvim allows asymmetric borders (left/right
-	-- edges only, say), where a blanket +1 would break the axis that has none.
-	-- The border array is {tl, t, tr, r, br, b, bl, l}, each entry either a
-	-- string or a {char, hlgroup} pair.
 	local function root_text_origin()
-		local pos = vim.api.nvim_win_get_position(root_winid)
-		local border = vim.api.nvim_win_get_config(root_winid).border
-		if type(border) == "string" then
-			local n = (border ~= "" and border ~= "none") and 1 or 0
-			return { pos[1] + n, pos[2] + n }
-		end
-		if type(border) ~= "table" then
-			return pos
-		end
-		local function thickness(i)
-			local edge = border[i]
-			if type(edge) == "table" then
-				edge = edge[1]
-			end
-			return (type(edge) == "string" and edge ~= "") and 1 or 0
-		end
-		return { pos[1] + thickness(2), pos[2] + thickness(8) }
+		return clip.text_origin(root_winid, vim.api.nvim_win_get_config(root_winid).border)
 	end
 	local group = vim.api.nvim_create_augroup("FibrousInlineSubwin_" .. root_winid, { clear = true })
 

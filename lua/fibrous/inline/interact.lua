@@ -1216,7 +1216,10 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
     update_at = update_at,
     -- Called by the mount / subwin manager after a flush: restore the cursor to
     -- its anchored entry once the buffer has been re-spliced.
-    reanchor = reanchor,
+    reanchor = function(damage)
+      reanchor(damage)
+      widget_mode.layout(damage)
+    end,
     -- Called by subwin.enter after it PLACES this surface's cursor: the anchor
     -- must become the entry the user just landed on, NOW. No CursorMoved runs
     -- between the placement and an activation's relayout, so without this the

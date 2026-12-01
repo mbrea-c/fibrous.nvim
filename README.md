@@ -65,7 +65,9 @@ the entire container from the parent. Mouse clicks and Flash keep their usual be
 A green `WIDGET` label marks the view with active widget navigation. In a
 bordered popup it sits at the top right of the frame, including while a nested
 list has focus. When no enclosing border has room for a title, the label uses
-the focused view's upper-right corner. Override its color with the
+the focused view's upper-right corner. A floating outline marks the selected
+widget. It follows focus into child canvases and disappears when you leave
+Fibrous. Both the label and outline take their color from the
 `FibrousWidgetMode` highlight group. Statuslines can read
 `vim.w[winid].fibrous_widget_mode`, which is `true` on the navigating window
 and `nil` elsewhere. Returning to a Fibrous canvas in Normal mode resumes

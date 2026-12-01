@@ -218,11 +218,68 @@ end
 ---@param subwins SubwinManager?
 ---@param cursor_cell fun(): integer?, integer?
 ---@param group integer
----@return {snap: fun(): boolean, teardown: fun()}
+---@return {snap: fun(): boolean, layout: fun(damage: any), teardown: fun()}
 function M.attach(winid, target, subwins, cursor_cell, group)
   local buf = target.bufnr
   local saved_maps, hide_indicator
   local preferred, last_x, last_y
+
+  local outline = require("fibrous.inline.widget_outline").attach(winid, buf)
+  local selection, selection_tree, queued, lookup
+
+  local function include(part, box)
+    local right = math.max(part.x + part.w, box.x + box.w)
+    local bottom = math.max(part.y + part.h, box.y + box.h)
+    part.x, part.y = math.min(part.x, box.x), math.min(part.y, box.y)
+    part.w, part.h = right - part.x, bottom - part.y
+  end
+
+  -- Reuse the navigation walk on a keypress. Only look up the current target
+  -- again when layout or the viewport changes independently of navigation.
+  local function queue_outline(needs_lookup)
+    lookup = lookup or needs_lookup
+    if queued then return end
+    local token = {}
+    queued = token
+    vim.schedule(function()
+      if queued ~= token then return end
+      queued = nil
+      if not saved_maps or vim.api.nvim_get_current_win() ~= winid then return end
+      if lookup then
+        lookup = nil
+        local y, x = cursor_cell()
+        selection = nil
+        if y then
+          local spans = {}
+          targets.visit_boxes(target.tree, function(node, box, run)
+            if box.w <= 0 or box.h <= 0 then return end
+            if run then
+              local pieces = spans[node] or {}
+              spans[node] = pieces
+              if pieces[run.id] then include(pieces[run.id], box)
+              else pieces[run.id] = vim.tbl_extend("force", {}, box) end
+              if clip.contains(box, x, y) then selection = { node = node, rect = pieces[run.id] } end
+            elseif clip.contains(box, x, y) then
+              selection = { node = node, rect = box }
+            end
+          end, subwins and subwins.visit_subwindow, true)
+        end
+        selection_tree = target.tree
+      end
+      outline.show(selection and selection.rect)
+    end)
+  end
+
+  local function layout(damage)
+    if not saved_maps then return end
+    local box = selection and selection.rect
+    local node = selection and selection.node
+    local changed = selection_tree ~= target.tree and (not node or not node.fiber or node.fiber._node ~= node)
+    if changed or damage == nil or (damage and (not box or
+      (damage.bot >= box.y - 1 and damage.top <= box.y + box.h))) then
+      queue_outline(true)
+    end
+  end
 
   local function move(key, count)
     local y, x = cursor_cell()
@@ -242,7 +299,7 @@ function M.attach(winid, target, subwins, cursor_cell, group)
       if not visible and not key then return end
       local anchor = visible or box
       if content then anchor = intersection(anchor, content) or anchor end
-      local part = { box = key and box or visible, node = node, span = run and run.id,
+      local part = { rect = box, box = key and box or visible, node = node, span = run and run.id,
         anchor = anchor, index = #boxes + 1 }
       boxes[part.index] = part
       if run and visible then
@@ -264,6 +321,16 @@ function M.attach(winid, target, subwins, cursor_cell, group)
       place_cursor(winid, x, y, viewport)
     end
     last_y, last_x = cursor_cell()
+    local hit = target_at(boxes, x, y)
+    selection = hit
+    if hit and hit.span then
+      hit.rect = vim.tbl_extend("force", {}, hit.rect)
+      for _, part in ipairs(boxes) do
+        if part.node == hit.node and part.span == hit.span then include(hit.rect, part.rect) end
+      end
+    end
+    selection_tree, lookup = target.tree, nil
+    queue_outline(false)
   end
 
   -- CursorMoved can be deferred while Neovim drains typeahead. Also settle
@@ -281,6 +348,8 @@ function M.attach(winid, target, subwins, cursor_cell, group)
     if not saved_maps then return end
     local restore = saved_maps
     saved_maps, preferred, last_x, last_y = nil, nil, nil, nil
+    queued, lookup, selection, selection_tree = nil, nil, nil, nil
+    outline.clear()
     hide_indicator()
     hide_indicator = nil
     if vim.api.nvim_win_is_valid(winid) then vim.w[winid].fibrous_widget_mode = nil end
@@ -327,10 +396,34 @@ function M.attach(winid, target, subwins, cursor_cell, group)
     group = group, buffer = buf, callback = refresh,
   })
   vim.api.nvim_create_autocmd({ "WinLeave", "BufLeave" }, { group = group, buffer = buf, callback = leave })
+  -- Scroll events can include a child whose visible widgets are projected onto
+  -- this canvas. Ignore other windows, including our four display-only floats.
+  vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "VimResized" }, {
+    group = group, callback = function(args)
+      if not saved_maps then return end
+      if args.event == "VimResized" then queue_outline(true) return end
+      local function affects_selection(win)
+        while win and vim.api.nvim_win_is_valid(win) do
+          if win == winid then return true end
+          win = vim.w[win].fibrous_anchor
+        end
+      end
+      for key, value in pairs(vim.v.event) do
+        if key == "windows" then
+          for _, w in ipairs(value) do
+            if affects_selection(w) then queue_outline(true) return end
+          end
+        elseif affects_selection(tonumber(key)) then
+          queue_outline(true)
+          return
+        end
+      end
+    end,
+  })
   refresh()
 
   local unregister = M.register_window(winid, buf)
-  return { snap = snap, teardown = function()
+  return { snap = snap, layout = layout, teardown = function()
     unregister()
     leave()
   end }
