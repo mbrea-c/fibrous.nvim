@@ -36,6 +36,94 @@ describe("widget selection outline", function()
     assert.equal(0, frame[1].x)
   end)
 
+  it("traces decorative borders inside and outside a floating canvas", function()
+    local api = vim.api
+    local buf = api.nvim_create_buf(false, true)
+    local win = api.nvim_open_win(buf, false, { relative = "editor", row = 3, col = 5,
+      width = 9, height = 4, border = "double", style = "minimal" })
+    api.nvim_buf_set_lines(buf, 0, -1, false, { " ╭┄┄┄┄┄╮", " ╎hello┃", " ╎world┃", " ╰━━━━━╯" })
+    local outline = require("fibrous.inline.widget_outline").attach(win, buf)
+    local function top_edge(box)
+      vim.cmd.redraw()
+      outline.show(box)
+      for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+        if vim.w[w].fibrous_widget_outline == win then
+          local line = api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, 1, false)[1]
+          if line:find("─", 1, true) then return true end
+        end
+      end
+      return false
+    end
+    local inside = top_edge({ x = 2, y = 1, w = 5, h = 2 })
+    outline.clear()
+    local outside = top_edge({ x = 0, y = 0, w = 9, h = 4 })
+    outline.clear()
+    api.nvim_win_close(win, true)
+    api.nvim_buf_delete(buf, { force = true })
+    assert.is_true(inside)
+    assert.is_true(outside)
+  end)
+
+  it("shows the selection foreground on each underlying surface color in the terminal", function()
+    local api = vim.api
+    local original = api.nvim_get_current_buf()
+    local buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+    local init = vim.fn.tempname()
+    vim.fn.writefile(vim.split([[
+      vim.o.termguicolors = true
+      local api = vim.api
+      api.nvim_set_hl(0, "Normal", { bg = 0x101820 })
+      api.nvim_set_hl(0, "PanelTest", { bg = 0x384050 })
+      api.nvim_set_hl(0, "AccentTest", { bg = 0x704020 })
+      api.nvim_set_hl(0, "FibrousWidgetMode", { fg = 0x00ee55, bg = 0x449911 })
+      api.nvim_buf_set_lines(0, 0, -1, false, { "", "", "", (" "):rep(24) })
+      vim.fn.matchaddpos("AccentTest", { { 4, 9, 6 } })
+      local b = api.nvim_create_buf(false, true)
+      local w = api.nvim_open_win(b, true, { relative = "editor", row = 4, col = 6,
+        width = 12, height = 5, style = "minimal", border = "none" })
+      vim.wo[w].winhighlight = "NormalFloat:PanelTest"
+      api.nvim_buf_set_lines(b, 0, -1, false, { "           ", "  entry", "", "", "" })
+      api.nvim_buf_set_extmark(b, api.nvim_create_namespace("accent"), 0, 4,
+        { end_col = 7, hl_group = "AccentTest" })
+      local outline = require("fibrous.inline.widget_outline").attach(w, b)
+      vim.keymap.set("n", "Q", function() outline.show({ x = 2, y = 1, w = 5, h = 1 }) end)
+      vim.keymap.set("n", "R", function() outline.show({ x = 2, y = 0, w = 5, h = 3 }) end)
+    ]], "\n"), init)
+    -- Read the child TUI's composited colors from a terminal buffer. Inspecting
+    -- its default screen grid directly would read beneath the floating panel.
+    api.nvim__inspect_cell(1, 0, 0)
+    local job = vim.fn.jobstart({ vim.v.progpath, "--clean", "-n", "--cmd", "set rtp^=" .. vim.fn.getcwd(),
+      "-c", "luafile " .. init }, { term = true })
+    local function cell(x, y)
+      vim.cmd.redraw()
+      return api.nvim__inspect_cell(1, y or 4, x)
+    end
+    local function colors()
+      return { cell(8)[2].background, cell(10)[2].background }
+    end
+    local ready = vim.wait(2500, function() return cell(10)[2].background == 0x704020 end)
+    local before = colors()
+    vim.fn.chansend(job, "Q")
+    local shown = vim.wait(2500, function() return cell(8)[1] == "─" end)
+    local after, fg = colors(), cell(8)[2].foreground
+    local external_bg = cell(9, 3)[2].background
+    vim.fn.chansend(job, "R")
+    local outside = vim.wait(2500, function() return cell(9, 3)[1] == "─" end)
+    local external_after = cell(9, 3)[2].background
+    vim.fn.jobstop(job)
+    api.nvim_set_current_buf(original)
+    api.nvim_buf_delete(buf, { force = true })
+    vim.fn.delete(init)
+    assert.is_true(ready)
+    assert.is_true(shown)
+    assert.same({ 0x384050, 0x704020 }, before)
+    assert.same(before, after)
+    assert.equal(0x00ee55, fg)
+    assert.is_true(outside)
+    assert.same({ 0x704020, 0x704020 }, { external_bg, external_after })
+  end)
+
   it("leaves the floats alone on unrelated updates and follows a stationary target's resize", function()
     local path = vim.fn.tempname()
     local result = require("fibrous.bench.termdraw").drive({

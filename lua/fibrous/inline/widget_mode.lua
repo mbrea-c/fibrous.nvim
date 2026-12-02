@@ -440,6 +440,9 @@ function M.attach(winid, target, subwins, cursor_cell, group)
     if target.tree then snap() else vim.schedule(snap) end
   end
 
+  vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = function()
+    if saved_maps then queue_outline(false) end
+  end })
   vim.api.nvim_create_autocmd("User", { group = group, pattern = event, callback = refresh })
   vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "ModeChanged" }, {
     group = group, buffer = buf, callback = refresh,

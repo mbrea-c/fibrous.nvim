@@ -1,6 +1,7 @@
 -- Screen-space floats for the active widget. All coordinates are zero-based cells.
 local clip = require("fibrous.inline.clip")
 local width = require("fibrous.inline.width")
+local surface = require("fibrous.inline.widget_surface")
 local api = vim.api
 local M = {}
 
@@ -62,6 +63,17 @@ function M.plan(box, cols, rows, occupied)
   return strips
 end
 
+-- The Unicode Box Drawing block includes solid, dashed, double and rounded
+-- chrome. ASCII punctuation also occurs in labels and source text.
+local function has_ink(ch)
+  if ch == " " then return false end
+  if #ch == 3 and ch:byte(1) == 0xe2 then
+    local b = ch:byte(2)
+    if b == 0x94 or b == 0x95 then return false end
+  end
+  return true
+end
+
 -- Most rows are ASCII. Expand multibyte rows only once per perimeter probe,
 -- marking both cells of a wide glyph. The canvas never contains literal tabs.
 local function ink_at(line)
@@ -74,7 +86,7 @@ local function ink_at(line)
   local ink, col = {}, 0
   for ch in width.clusters(line) do
     local next_col = col + width.char(ch)
-    if ch ~= " " then
+    if has_ink(ch) then
       for x = col, next_col - 1 do ink[x] = true end
     end
     col = next_col
@@ -91,7 +103,9 @@ function M.attach(owner, buf)
       slots[i] = nil
     end
   end
-  local function draw(strips, zindex)
+  local function draw(strips, zindex, sample)
+    -- Sample the whole perimeter before moving any float over its underlay.
+    for _, strip in ipairs(strips) do strip.spans = surface.spans(strip, sample) end
     for i, strip in ipairs(strips) do
       local slot = slots[i]
       local valid = slot and api.nvim_win_is_valid(slot.win)
@@ -105,6 +119,7 @@ function M.attach(owner, buf)
         local lines = {}
         for row = 1, strip.h do lines[row] = strip.text end
         api.nvim_buf_set_lines(slot.buf, 0, -1, false, lines)
+        slot.spans = nil
       end
       if not valid or slot.x ~= strip.x or slot.y ~= strip.y or slot.w ~= size
         or slot.h ~= strip.h or slot.z ~= zindex then
@@ -116,10 +131,11 @@ function M.attach(owner, buf)
           config.focusable, config.mouse, config.noautocmd = false, false, true
           config.border, config.style = "none", "minimal"
           slot.win = api.nvim_open_win(slot.buf, false, config)
-          vim.wo[slot.win].winhighlight = "Normal:FibrousWidgetMode,NormalFloat:FibrousWidgetMode"
+          surface.style(slot.win)
           vim.w[slot.win].fibrous_widget_outline = owner
         end
       end
+      surface.paint(slot, strip.spans)
       slot.text, slot.h, slot.w, slot.x, slot.y, slot.z = strip.text, strip.h, size, strip.x, strip.y, zindex
     end
     trim(#strips)
@@ -155,7 +171,7 @@ function M.attach(owner, buf)
       -- If our old strip is still on this cell, use the saved underlay.
       local cell = vim.fn.screenstring(y + 1, x + 1)
       local key = y * screen.w + x
-      local ink = cell ~= " "
+      local ink = has_ink(cell)
       local prev = under[key]
       if prev and prev.glyph == cell then ink = prev.ink end
       sampled[key] = ink
@@ -180,7 +196,9 @@ function M.attach(owner, buf)
       end
     end
     under = next_under
-    draw(strips, math.max(51, (config.zindex or 0) + 1))
+    if #strips == 0 then clear() return end
+    local sample = surface.sampler(owner, { x = rect.x - 1, y = rect.y - 1, w = rect.w + 2, h = rect.h + 2 })
+    draw(strips, math.max(51, (config.zindex or 0) + 1), sample)
   end
   return { show = show, clear = clear }
 end
