@@ -150,6 +150,23 @@ The Nix variant below both installs the module and enables this default.
 `setup({ native_markdown = false })` disables it again. A source install remains
 portable pure Lua, including the browser/Wasm documentation site.
 
+## Images in an attached terminal
+
+Neovim 0.12 or later sends inline images to attached Kitty-compatible TUIs.
+Reconnecting restores the retained images. Enable `termguicolors` on the server.
+For exact sizing over an SSH-forwarded Neovim socket, run this on the client:
+
+```sh
+bin/fibrous-remote-ui /path/to/forwarded.sock
+```
+
+The helper needs Python 3 and Neovim. It reads the local terminal's pixel size
+on attach and resize. Plain `nvim --server … --remote-ui` also receives images.
+You can supply geometry separately with `FIBROUS_CELL_PX=10x20` on the server
+or `require("fibrous.image").set_cell_px({ w = 10, h = 20 })`. Pass `nil` to
+clear the override. `cell_px()` returns the effective size and its source.
+Simultaneously attached terminals share one cell geometry and image stream.
+
 ## Nix
 
 The flake packages the plugin and wraps the dev entry points (no local `nvim`

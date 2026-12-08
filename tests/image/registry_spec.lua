@@ -38,6 +38,38 @@ describe("fibrous.image", function()
     image.reset()
   end)
 
+  it("resolves and invalidates cell dimensions with provenance", function()
+    local prev = vim.env.FIBROUS_CELL_PX
+    vim.env.FIBROUS_CELL_PX = "9x18"
+    image.set_cell_px(nil)
+    local px, source = image.cell_px()
+    vim.env.FIBROUS_CELL_PX = prev
+    assert.same({ w = 9, h = 18 }, px)
+    assert.equal("environment", source)
+    local epoch = image.epoch()
+    image.set_cell_px({ w = 14, h = 28 })
+    px, source = image.cell_px()
+    assert.equal("override", source)
+    assert.equal(28, px.h)
+    assert.truthy(image.epoch() > epoch)
+  end)
+
+  it("replays retained images once on attachment including shared placements", function()
+    local s = image.spec({ b64 = png_b64(50, 30) })
+    image.retain(s)
+    image.retain(s)
+    local gone = image.spec({ b64 = png_b64(20, 10) })
+    image.retain(gone)
+    image.release(gone)
+    written = {}
+    vim.api.nvim_exec_autocmds("UIEnter", {})
+    vim.wait(100, function() return #written > 0 end)
+    assert.equal(1, #written)
+    assert.truthy(written[1]:find("i=" .. s.id .. ",", 1, true))
+    image.release(s)
+    assert.equal(1, #written)
+  end)
+
   describe("image.spec", function()
     it("resolves natural size in cells from pixel dims / cell_px", function()
       local s = image.spec({ b64 = png_b64(200, 100) })

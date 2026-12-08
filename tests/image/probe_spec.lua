@@ -185,7 +185,7 @@ describe("image.probe capability_job", function()
         return "<" .. esc .. ">"
       end,
     })
-    assert.equal("<" .. kitty.query(31) .. "><" .. probe.XTVERSION .. "><" .. probe.DA1 .. ">", job.escapes)
+    assert.equal("<" .. probe.DSR .. "><" .. kitty.query(31) .. "><" .. probe.XTVERSION .. "><" .. probe.DA1 .. ">", job.escapes)
   end)
 
   it("collects graphics + version until the DA1 bracket lands", function()
@@ -196,15 +196,17 @@ describe("image.probe capability_job", function()
     assert.same({ graphics = true, version = "kitty(0.47.4)" }, r)
   end)
 
-  it("DA1 alone reports graphics=false and no version", function()
+  it("ignores the TUI startup DA1 before the capability volley", function()
     local job = probe.capability_job({ query = kitty.query(31) })
-    local r = job.reduce({ kind = "da1" })
-    assert.is_false(r.graphics)
-    assert.is_nil(r.version)
+    assert.is_nil(job.reduce({ kind = "da1" }))
+    assert.is_nil(job.reduce(probe.classify("\27[0n")))
+    assert.same({ graphics = false }, job.reduce({ kind = "da1" }))
   end)
+
 
   it("ignores a graphics reply for someone else's query id", function()
     local job = probe.capability_job({ query = kitty.query(31) })
+    job.reduce({ kind = "ready" })
     assert.is_nil(job.reduce({ kind = "graphics", id = 7, msg = "OK" }))
     local r = job.reduce({ kind = "da1" })
     assert.is_false(r.graphics)

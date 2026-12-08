@@ -20,8 +20,7 @@
 --   cell_px    { w, h } terminal cell size in px; default probes the tty
 --              (TIOCGWINSZ) and falls back to 10x20 -- kitty fits the image
 --              preserving aspect ratio, so rough is fine
---   writer     fun(data) escape sink; default sends to v:stderr, bypassing
---              nvim's TUI
+--   writer     fun(data) escape sink; default sends to attached TUIs on 0.12+
 --   clipboard  "auto" (default: the first copy() doubles as an OSC 5522
 --              capability probe and learns) | "osc5522" | "tool" | "off"
 --   clipboard_tool  argv override for the local-tool backend
@@ -58,11 +57,29 @@ local probed = false -- capability probe fired for this session/refresh
 local engine = nil ---@type ProbeEngine|nil
 local warned = false
 local cleanup_armed = false
-local cell_px_probed = nil
+local cell_px_probed, reported_px, last_px
+local refresh_generation = 0
+local events_armed = false
+local arm_events
+local function invalidate()
+  epoch_n = epoch_n + 1
+  local subscribers = vim.tbl_keys(listeners)
+  if #subscribers > 0 then
+    vim.schedule(function()
+      for _, fn in ipairs(subscribers) do
+        if listeners[fn] then pcall(fn) end
+      end
+    end)
+  end
+end
 
 local function write(escapes)
   local w = M.config.writer or function(data)
-    vim.fn.chansend(vim.v.stderr, data)
+    if vim.api.nvim_ui_send then
+      vim.api.nvim_ui_send(data)
+    else
+      vim.fn.chansend(vim.v.stderr, data)
+    end
   end
   w(escapes)
 end
@@ -88,7 +105,8 @@ function M.reset()
   end
   clipboard.reset()
   warned = false
-  cell_px_probed = nil
+  cell_px_probed, reported_px, last_px = nil, nil, nil
+  refresh_generation = refresh_generation + 1
   M.config = defaults()
 end
 
@@ -100,15 +118,7 @@ local function set_resolved(det)
   local changed = last_kind ~= nil and last_kind ~= det.provider
   last_kind = det.provider
   resolved = det
-  if not changed then
-    return
-  end
-  epoch_n = epoch_n + 1
-  vim.schedule(function()
-    for fn in pairs(listeners) do
-      pcall(fn)
-    end
-  end)
+  if changed then invalidate() end
 end
 
 -- The production probe engine: escapes through write(), replies through
@@ -150,7 +160,8 @@ end
 -- kitty/ghostty identity promotes an unidentified terminal, a foreign one
 -- demotes an env liar, silence (tmux dropping replies) changes nothing.
 ---@param det ImageDetection
-local function run_capability_probe(det)
+local function run_capability_probe(det, generation)
+  if generation ~= refresh_generation then return end
   local wrap = det.tmux and kitty.tmux_wrap or nil
   local job = probe.capability_job({ query = kitty.query(probe.QUERY_ID), wrap = wrap })
   get_engine():run({
@@ -158,7 +169,7 @@ local function run_capability_probe(det)
     timeout = 1000,
     reduce = job.reduce,
     done = function(result)
-      if not resolved then
+      if not resolved or generation ~= refresh_generation then
         return
       end
       local folded = result
@@ -176,6 +187,7 @@ end
 
 ---@return ImageDetection
 local function provider()
+  arm_events()
   local forced = M.config.provider
   -- cached per config.provider value, so assigning the field later still
   -- takes effect (auto-detection itself runs at most once)
@@ -186,7 +198,19 @@ local function provider()
   if forced == "kitty" or forced == "text" then
     set_resolved({ provider = forced, tmux = vim.env.TMUX ~= nil })
   else
-    set_resolved(detect.provider(vim.fn.environ(), {
+    local env = vim.fn.environ()
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do
+      if ui.stdout_tty and ui.term_name and ui.term_name ~= "" then
+        -- The server may have no terminal, or a different one than its client.
+        if ui.term_name ~= env.TERM then
+          env.TERM_PROGRAM, env.KITTY_WINDOW_ID, env.GHOSTTY_RESOURCES_DIR = nil, nil, nil
+        end
+        env.TERM = ui.term_name
+        if not env.TERM:match("^tmux") and not env.TERM:match("^screen") then env.TMUX = nil end
+        break
+      end
+    end
+    set_resolved(detect.provider(env, {
       termguicolors = vim.o.termguicolors,
       tmux_info = detect.tmux_info,
     }))
@@ -194,9 +218,9 @@ local function provider()
     -- and only where a terminal can answer (headless has no one to ask).
     if resolved.probeable and not probed and #vim.api.nvim_list_uis() > 0 then
       probed = true
-      local det = resolved
+      local det, generation = resolved, refresh_generation
       vim.schedule(function()
-        run_capability_probe(det)
+        run_capability_probe(det, generation)
       end)
     end
   end
@@ -214,6 +238,7 @@ end
 -- terminal reattach, an ssh reconnect. Mounted images re-render if the
 -- provider changed.
 function M.refresh()
+  refresh_generation = refresh_generation + 1
   resolved = nil
   resolved_for = nil
   probed = false
@@ -253,32 +278,65 @@ local function probe_cell_px()
       int ioctl(int fd, unsigned long request, ...);
     ]]
   )
-  local ok2, ws = pcall(ffi.new, "fibrous_winsize")
+  local ok2, ws = pcall(ffi.new, "fibrous_winsize[1]")
   if not ok2 then
     return nil
   end
-  local ok3, ret = pcall(ffi.C.ioctl, 1, 0x5413, ws) -- TIOCGWINSZ
+  local request = ({ Linux = 0x5413, OSX = 0x40087468, BSD = 0x40087468 })[ffi.os]
+  if not request then return nil end
+  local ok3, ret = pcall(ffi.C.ioctl, 1, request, ws) -- TIOCGWINSZ
   if not ok3 or ret ~= 0 then
     return nil
   end
-  local rows, cols = tonumber(ws.ws_row), tonumber(ws.ws_col)
-  local xp, yp = tonumber(ws.ws_xpixel), tonumber(ws.ws_ypixel)
+  local rows, cols = tonumber(ws[0].ws_row), tonumber(ws[0].ws_col)
+  local xp, yp = tonumber(ws[0].ws_xpixel), tonumber(ws[0].ws_ypixel)
   if rows == 0 or cols == 0 or xp == 0 or yp == 0 then
     return nil
   end
   return { w = math.floor(xp / cols), h = math.floor(yp / rows) }
 end
 
----@return { w: integer, h: integer }
-local function cell_px()
-  if M.config.cell_px then
-    return M.config.cell_px
-  end
-  if not cell_px_probed then
-    cell_px_probed = probe_cell_px() or { w = 10, h = 20 }
-  end
-  return cell_px_probed
+local function valid(px)
+  return type(px) == "table" and type(px.w) == "number" and type(px.h) == "number"
+    and px.w >= 1 and px.h >= 1 and px.w % 1 == 0 and px.h % 1 == 0
 end
+
+local function geometry()
+  if valid(M.config.cell_px) then return M.config.cell_px, "override" end
+  local w, h = (vim.env.FIBROUS_CELL_PX or ""):match("^(%d+)[xX](%d+)$")
+  local env = { w = tonumber(w), h = tonumber(h) }
+  if valid(env) then return env, "environment" end
+  if reported_px then return reported_px, "terminal" end
+  if cell_px_probed == nil then cell_px_probed = probe_cell_px() or false end
+  if valid(cell_px_probed) then return cell_px_probed, "ioctl" end
+  return { w = 10, h = 20 }, "fallback"
+end
+
+---Effective cell size in pixels and the source of the measurement.
+function M.cell_px()
+  arm_events()
+  local px, source = geometry()
+  if last_px and (px.w ~= last_px.w or px.h ~= last_px.h) then invalidate() end
+  last_px = { w = px.w, h = px.h }
+  return last_px, source
+end
+
+---Override terminal cell size, or pass nil to resume automatic measurement.
+function M.set_cell_px(px)
+  assert(px == nil or valid(px), "cell_px expects { w, h } in positive integer pixels")
+  M.cell_px()
+  M.config.cell_px = px
+  M.cell_px()
+end
+
+---Publish a measurement from the attached terminal (e.g. an SSH client).
+function M.report_cell_px(px)
+  assert(px == nil or valid(px), "expected a terminal cell size in pixels")
+  reported_px = px
+  M.cell_px()
+end
+
+M.provider = provider
 
 local function round(x)
   return math.floor(x + 0.5)
@@ -315,7 +373,7 @@ function M.spec(props)
   if not px then
     return nil, "content is not a PNG"
   end
-  local cell = cell_px()
+  local cell = M.cell_px()
   local nat_c = math.max(round(px.w / cell.w), 1)
   local nat_r = math.max(round(px.h / cell.h), 1)
   local cols, rows = props.cols, props.rows
@@ -360,6 +418,53 @@ local function arm_cleanup()
   })
 end
 
+local function transmit(spec)
+  local chunks = kitty.transmit(spec.b64, { id = spec.id, cols = spec.cols, rows = spec.rows })
+  if provider().tmux then
+    for i, c in ipairs(chunks) do
+      chunks[i] = kitty.tmux_wrap(c)
+    end
+  end
+  write(table.concat(chunks))
+end
+
+local function measure()
+  cell_px_probed = nil
+  M.cell_px()
+  if M.config.provider == "text" or #vim.api.nvim_list_uis() == 0 then return end
+  local query = "\27[16t"
+  write(provider().tmux and kitty.tmux_wrap(query) or query)
+end
+
+arm_events = function()
+  if events_armed then return end
+  events_armed = true
+  local group = vim.api.nvim_create_augroup("FibrousImageTerminal", { clear = true })
+  vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
+    M.refresh()
+    measure()
+    if provider().provider == "kitty" then
+      for _, entry in pairs(registry) do transmit(entry.spec) end
+    end
+  end })
+  vim.api.nvim_create_autocmd("UILeave", { group = group, callback = function()
+    reported_px = nil
+    cell_px_probed = nil
+  end })
+  vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = function()
+    for id, entry in pairs(registry) do vim.api.nvim_set_hl(0, entry.spec.hl, { fg = id }) end
+  end })
+  vim.api.nvim_create_autocmd({ "VimResized", "FocusGained" }, { group = group, callback = measure })
+  vim.api.nvim_create_autocmd("TermResponse", { group = group, callback = function(ev)
+    local seq = (ev.data and ev.data.sequence) or vim.v.event.sequence or ""
+    local h, w = seq:match("^\27%[6;(%d+);(%d+)t$")
+    local px = { w = tonumber(w), h = tonumber(h) }
+    if valid(px) then M.report_cell_px(px) end
+  end })
+  -- This module is often first required well after the initial UIEnter.
+  if #vim.api.nvim_list_uis() > 0 then vim.schedule(measure) end
+end
+
 ---@param spec { id: integer, hl: string, cols: integer, rows: integer, b64: string }
 function M.retain(spec)
   local entry = registry[spec.id]
@@ -370,13 +475,7 @@ function M.retain(spec)
   registry[spec.id] = { refs = 1, spec = spec }
   vim.api.nvim_set_hl(0, spec.hl, { fg = spec.id })
   arm_cleanup()
-  local chunks = kitty.transmit(spec.b64, { id = spec.id, cols = spec.cols, rows = spec.rows })
-  if provider().tmux then
-    for i, c in ipairs(chunks) do
-      chunks[i] = kitty.tmux_wrap(c)
-    end
-  end
-  write(table.concat(chunks))
+  transmit(spec)
 end
 
 ---@param spec { id: integer }

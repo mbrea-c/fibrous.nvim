@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Attach a Neovim TUI and report its local terminal cell size over the same socket."""
+import argparse
+import fcntl
+import signal
+import struct
+import subprocess
+import termios
+import threading
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", help="Neovim socket, including a local SSH forwarding socket")
+    args = parser.parse_args()
+    wake = threading.Event()
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+        wake.set()
+
+    signal.signal(signal.SIGWINCH, lambda *_: wake.set())
+    signal.signal(signal.SIGCHLD, lambda *_: wake.set())
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    with open("/dev/tty", "rb", buffering=0) as tty:
+        last = None
+
+        def report():
+            nonlocal last
+            rows, cols, width, height = struct.unpack("HHHH", fcntl.ioctl(tty, termios.TIOCGWINSZ, bytes(8)))
+            if not all((rows, cols, width, height)):
+                return
+            size = width // cols, height // rows
+            if size == last or min(size) < 1:
+                return
+            expr = """luaeval('require("fibrous.image").report_cell_px({w=%d,h=%d}) or 1')""" % size
+            try:
+                result = subprocess.run(["nvim", "--server", args.server, "--remote-expr", expr],
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            except subprocess.TimeoutExpired:
+                return
+            if result.returncode == 0:
+                last = size
+
+        report()
+        child = subprocess.Popen(["nvim", "--server", args.server, "--remote-ui"])
+        try:
+            while child.poll() is None and not stopping:
+                wake.wait()
+                wake.clear()
+                if not stopping and child.poll() is None:
+                    report()
+        finally:
+            if child.poll() is None:
+                child.terminate()
+        return child.wait()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

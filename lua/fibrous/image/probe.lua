@@ -18,6 +18,7 @@ local M = {}
 -- kitty.lua (it needs the APC builder); these two are bare constants.
 M.XTVERSION = "\27[>q"
 M.DA1 = "\27[c"
+M.DSR = "\27[5n"
 
 ---@class ProbeEvent
 ---@field kind "graphics"|"xtversion"|"da1"|"clipboard"
@@ -31,6 +32,7 @@ M.DA1 = "\27[c"
 ---@param seq string
 ---@return ProbeEvent|nil
 function M.classify(seq)
+  if seq == "\27[0n" then return { kind = "ready" } end
   -- kitty graphics APC reply: ESC _ G <keys> ; <msg>. Replying at all -- OK
   -- or error -- proves the terminal speaks the graphics protocol.
   local keys, msg = seq:match("^\27_G([^;]*);(.*)$")
@@ -73,14 +75,17 @@ function M.capability_job(opts)
     return esc
   end
   local state = { graphics = false, version = nil }
+  local started = false
   return {
-    escapes = wrap(opts.query) .. wrap(M.XTVERSION) .. wrap(M.DA1),
+    escapes = wrap(M.DSR) .. wrap(opts.query) .. wrap(M.XTVERSION) .. wrap(M.DA1),
     reduce = function(evt)
-      if evt.kind == "graphics" and evt.id == M.QUERY_ID then
+      if evt.kind == "ready" then
+        started = true
+      elseif evt.kind == "graphics" and evt.id == M.QUERY_ID then
         state.graphics = true
       elseif evt.kind == "xtversion" then
         state.version = evt.version
-      elseif evt.kind == "da1" then
+      elseif evt.kind == "da1" and (started or state.graphics or state.version) then
         return state
       end
       return nil
