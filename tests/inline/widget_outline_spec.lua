@@ -1,5 +1,7 @@
 local function shape(box, occupied, cols, rows)
-  local strips = require("fibrous.inline.widget_outline").plan(box, cols or 20, rows or 12, function(x, y)
+  local bounds = { x = 0, y = 0, w = cols or 20, h = rows or 12 }
+  local strips = require("fibrous.inline.widget_outline").plan(box, bounds, function(x, y)
+    assert.truthy(x >= 0 and x < bounds.w and y >= 0 and y < bounds.h)
     return occupied[y] and occupied[y][x] or false
   end)
   return strips
@@ -24,16 +26,64 @@ describe("widget selection outline", function()
     assert.equal("╭", shape(box, ink)[1].text)
   end)
 
-  it("keeps both corner marks in each side gutter at the top of the screen", function()
+  it("clips missing corners at the original screen edges", function()
     local frame = shape({ x = 4, y = 0, w = 5, h = 3 }, { [1] = { [3] = true } })
-    assert.equal(4, #frame)
-    assert.same({ x = 3, y = 0, h = 1, text = "╭" }, frame[1])
+    assert.same({
+      { x = 3, y = 3, h = 1, text = "╰" }, { x = 9, y = 3, h = 1, text = "╯" },
+    }, frame)
+    frame = shape({ x = 0, y = 3, w = 20, h = 1 }, { [3] = { [0] = true } })
+    assert.same({
+      { x = 0, y = 2, h = 1, text = ("─"):rep(20) },
+      { x = 0, y = 4, h = 1, text = ("─"):rep(20) },
+    }, frame)
+    frame = shape({ x = 18, y = 10, w = 4, h = 5 }, {})
+    assert.same({
+      { x = 17, y = 9, h = 1, text = "╭──" }, { x = 17, y = 10, h = 2, text = "│" },
+    }, frame)
   end)
 
-  it("fits the full frame inside the screen when both side gutters are unavailable", function()
-    local frame = shape({ x = 0, y = 3, w = 20, h = 1 }, { [3] = { [0] = true } })
-    assert.equal("╭" .. ("─"):rep(18) .. "╮", frame[1].text)
-    assert.equal(0, frame[1].x)
+  it("keeps a top-row toolbar control between its side floats in a real TUI", function()
+    local path = vim.fn.tempname()
+    require("fibrous.bench.termdraw").drive({
+      rtp = { vim.fn.getcwd() },
+      init = ([[
+        vim.o.showtabline = 0
+        local api = vim.api
+        local ui = require("fibrous.inline.components")
+        local h = require("fibrous.inline.mount").buffer(function()
+          return { comp = ui.row, children = {
+            { comp = ui.label, props = { text = "Paper  " } },
+            { comp = ui.checkbox, props = { label = "Lock", checked = true } },
+          } }
+        end, {}, { winid = api.nvim_get_current_win(), mode = "fixed" })
+        h.focus()
+        vim.keymap.set("n", "Q", function()
+          local marks = {}
+          for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+            if vim.w[w].fibrous_widget_outline then
+              local pos = api.nvim_win_get_position(w)
+              local glyph = api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, 1, false)[1]
+              marks[#marks+1] = { pos[1], glyph }
+            end
+          end
+          vim.fn.writefile({ vim.json.encode(marks) }, %q)
+        end)
+      ]]):format(path),
+      steps = { { send = "Q", wait_ms = 120 } },
+    })
+    local marks = vim.json.decode(vim.fn.readfile(path)[1])
+    vim.fn.delete(path)
+    local sides, bottom = 0, false
+    for _, mark in ipairs(marks) do
+      if mark[1] == 0 then
+        assert.equal("│", mark[2])
+        sides = sides + 1
+      elseif mark[1] == 1 then
+        bottom = mark[2]:find("─", 1, true) ~= nil
+      end
+    end
+    assert.equal(2, sides)
+    assert.is_true(bottom)
   end)
 
   it("traces decorative borders inside and outside a floating canvas", function()
