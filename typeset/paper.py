@@ -7,6 +7,7 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 from png import save
+import native_ink
 
 
 def sample(seed, kind, slot, field):
@@ -42,15 +43,18 @@ def noise(x, y, sx, sy, width, seed):
     dx, dy = xx - ix, yy - iy
     dx, dy = dx * dx * (3 - 2 * dx), dy * dy * (3 - 2 * dy)
     stride = math.ceil(width / sx) + 3
-    index = iy.astype(np.int64) * stride + ix.astype(np.int64)
-
-    def grid(k):
-        return (2 * random_at(seed, k) - 1).astype(np.float32).astype(x.dtype)
-
-    a, b = grid(index), grid(index + stride)
-    first = a + (grid(index + 1) - a) * dx
-    last = b + (grid(index + stride + 1) - b) * dx
-    return first + (last - first) * dy
+    # Sample each lattice vertex once. A supersampled page has many pixels
+    # in every cell, especially in the broad pulp and density fields.
+    ix = ix.astype(np.int64).ravel()
+    iy = iy.astype(np.int64).ravel()
+    cols = np.arange(ix[0], ix[-1] + 2)
+    rows = np.arange(iy[0], iy[-1] + 2)[:, None]
+    vertices = (2 * random_at(seed, rows * stride + cols) - 1).astype(np.float32).astype(x.dtype, copy=False)
+    col, row = ix - ix[0], iy - iy[0]
+    left = vertices[:, col]
+    across = left + (vertices[:, col + 1] - left) * dx
+    top = across[row]
+    return top + (across[row + 1] - top) * dy
 
 
 def stock(x, y, width, seed, pixel_index):
@@ -146,7 +150,7 @@ def ink(coverage, x, y, width, material, fibres, scale):
         absorbency = fibres.astype(np.float32) / 255
         wet = coverage.copy()
         decay = math.exp(-0.57 / scale)
-        for _ in range(max(1, round(3 * scale))):
+        for _ in range(max(1, round(2.4 * scale))):
             across = wet.copy()
             np.maximum(across[:, 1:], wet[:, :-1], out=across[:, 1:])
             np.maximum(across[:, :-1], wet[:, 1:], out=across[:, :-1])
@@ -209,7 +213,6 @@ def fibre_layers(base, shape, width, y0, scale, seed, need_paths):
 
 
 def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material):
-    pulp = grain = None
     span = 1024 if dynamic else height
     for kind in ("coffee", "crease"):
         effect = effects[kind]
@@ -228,25 +231,36 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material):
         for i in slots:
             if i not in ranked(seed, kind, i // 24)[: effect["count"]]:
                 continue
-            if pulp is None:
-                pulp = noise(x, y, 6.6, 6.2, width, material + 68)
-                grain = noise(x, y, 0.9, 1.2, width, material + 70)
-            cx, cy, angle, size = [
-                sample(seed, kind, i, f) for f in ("x", "y", "angle", "size")
-            ]
-            px, py = x - cx * width, y - (cy + (i if dynamic else 0)) * span
+            cx, cy, angle, size = [sample(seed, kind, i, f) for f in ("x", "y", "angle", "size")]
+            center_x, center_y = cx * width, (cy + (i if dynamic else 0)) * span
             a = angle * math.pi * (2 if kind == "coffee" else 1)
-            u, v = px * math.cos(a) + py * math.sin(a), py * math.cos(
-                a
-            ) - px * math.sin(a)
+            cosa, sina = math.cos(a), math.sin(a)
+            if kind == "coffee":
+                radius = width * (0.18 + 0.08 * size)
+                rx = ry = 1.06 * radius + 46
+            else:
+                half = (0.35 + 0.43 * size) * min(width, span) / 2
+                rx = abs(cosa) * half + abs(sina) * 50
+                ry = abs(sina) * half + abs(cosa) * 50
+            # The margin includes the irregular edge and the full visible
+            # shadow. Blank paper never needs trigonometry or two noise maps.
+            left, right = np.searchsorted(x[0], [center_x - rx, center_x + rx])
+            top, bottom = np.searchsorted(y[:, 0], [center_y - ry, center_y + ry])
+            if left == right or top == bottom:
+                continue
+            xx, yy = x[:, left:right], y[top:bottom]
+            patch = rgb[top:bottom, left:right]
+            pulp = noise(xx, yy, 6.6, 6.2, width, material + 68)
+            grain = noise(xx, yy, 0.9, 1.2, width, material + 70)
+            px, py = xx - center_x, yy - center_y
+            u, v = px * cosa + py * sina, py * cosa - px * sina
             strength = effect["amount"] / 100
             if kind == "coffee":
                 density = stain(
-                    u, 1.2 * v, width * (0.18 + 0.08 * size), a, pulp, grain
+                    u, 1.2 * v, radius, a, pulp, grain
                 )
-                blend(rgb, [145, 94, 48], strength * density / 255)
+                blend(patch, [145, 94, 48], strength * density / 255)
             else:
-                half = (0.35 + 0.43 * size) * min(width, span) / 2
                 taper = np.clip((half - np.abs(u)) / max(1, half * 0.32), 0, 1)
                 taper = taper * taper * (3 - 2 * taper)
                 phase = sample(seed, kind, i, "pressure") * 2 * math.pi
@@ -257,8 +271,8 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material):
                 incidence = (math.sin(a) - math.cos(a)) / math.sqrt(2)
                 ridge = fold(d if incidence > 0 else -d, pressure, pulp, grain)
                 ridge *= (0.48 + 0.52 * abs(incidence)) * strength
-                blend(rgb, [255, 253, 238], np.clip(ridge * 236 / 255, 0, 1))
-                blend(rgb, [87, 73, 54], np.clip(-ridge * 115 / 255, 0, 1))
+                blend(patch, [255, 253, 238], np.clip(ridge * 236 / 255, 0, 1))
+                blend(patch, [87, 73, 54], np.clip(-ridge * 115 / 255, 0, 1))
 
 
 def paint_paper(black, white, y0, halo, config, page, scale, height, directory):
@@ -292,10 +306,30 @@ def paint_paper(black, white, y0, halo, config, page, scale, height, directory):
             with Image.open(stock_cache) as im:
                 blend(rgb, im, grain)
     wear(rgb, x, y, width, height, seed, fx, page, config["dynamic"], material)
-    alpha = (black >> 24) / 255
     # Cairo returns premultiplied RGB. The two passes differ only in glyph colour.
     coverage = ((white & 255).astype(np.float32) - (black & 255)) / 255
     coverage = coverage.astype(np.float32)
+    mix = None
+    if bleed:
+        if not need_paths:
+            with Image.open(ink_cache) as im:
+                mix = np.array(im)
+        else:
+            if native_ink.library:
+                fine = noise(x, y, 0.7, 0.87, width, material + 21)
+                coarse = noise(x, y, 2.4, 1.1, width, material + 27)
+                mix = native_ink.mix(coverage, paths, fine, coarse, max(1, round(2.4 * scale)), math.exp(-0.57 / scale))
+            else:
+                cover, tint = ink(coverage, x, y, width, material, paths, scale)
+                mix = np.empty((*cover.shape, 4), dtype="uint8")
+                mix[:, :, :3] = np.rint(tint).clip(0, 255)
+                mix[:, :, 3] = np.rint(255 * cover).clip(0, 255)
+            save(Image.fromarray(mix), ink_cache)
+    if native_ink.library:
+        core = slice(halo, -halo)
+        return Image.fromarray(native_ink.composite(rgb[core], black[core], white[core],
+                                                    mix[core] if mix is not None else None, bleed))
+    alpha = (black >> 24) / 255
     # A black glyph contributes zero RGB. Recover its backdrop and mix the
     # sharp and wicked inks in premultiplied space before compositing once.
     stock_rgb = rgb.copy()
@@ -304,15 +338,6 @@ def paint_paper(black, white, y0, halo, config, page, scale, height, directory):
         rgb[:, :, channel] += (black >> shift) & 255
     sharp = np.array([48, 41, 33])
     if bleed:
-        if not need_paths:
-            with Image.open(ink_cache) as im:
-                mix = np.array(im)
-        else:
-            cover, tint = ink(coverage, x, y, width, material, paths, scale)
-            mix = np.empty((*cover.shape, 4), dtype="uint8")
-            mix[:, :, :3] = np.rint(tint).clip(0, 255)
-            mix[:, :, 3] = np.rint(255 * cover).clip(0, 255)
-            save(Image.fromarray(mix), ink_cache)
         cover, tint = mix[:, :, 3].astype(np.float32) / 255, mix[:, :, :3]
         # Opaque artwork occludes ink from its surroundings.
         cover = coverage + (cover - coverage) * np.where(

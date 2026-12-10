@@ -10,6 +10,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "typeset"))
 from paint import paint
 from paper import sample, ranked
+import native_ink
 
 assert round(sample("sample", "coffee", 0, "x"), 6) == 0.005206
 assert round(sample("sample", "crease", 0, "y"), 6) == 0.616308
@@ -58,9 +59,36 @@ def main():
             )
 
         whole, slices = render(296, 1), render(7, 3)
+        if native_ink.library:
+            library = native_ink.library
+            try:
+                native_ink.library = None
+                reference = render(295, 1)
+            finally:
+                native_ink.library = library
+            difference = np.abs(whole.astype(int) - reference.astype(int))
+            assert difference.max() <= 1, ("native material differs", difference.max())
         assert np.any(np.all(whole == [19, 115, 175], axis=2)), "image colour changed"
         mismatches = np.any(whole != slices, axis=2)
         assert not mismatches.any(), (mismatches.sum(), np.where(mismatches)[0][:32])
+        # A physical page is one display image. A small edit should only repaint
+        # the changed page, even though Typst supplies a fresh set of SVGs.
+        imported = cwd / "previous"
+        imported.mkdir()
+        revised = cwd / "revised"
+        revised.mkdir()
+        fixture = (cwd / "sheet-1.svg").read_bytes()
+        for d in (imported, revised):
+            for n in (1, 2):
+                (d / f"sheet-{n}.svg").write_bytes(fixture)
+        physical = dict(cfg, dynamic=False, slice_rows=32)
+        paint(imported, physical, workers=1)
+        second = revised / "sheet-2.svg"
+        second.write_bytes(fixture.replace(b"</svg>", b"<desc>changed</desc></svg>"))
+        paint(revised, dict(physical, previous=str(imported)), workers=3)
+        assert (revised / "page-1.png").samefile(imported / "page-1.png")
+        assert not (revised / "page-2.png").samefile(imported / "page-2.png")
+        assert (revised / "page-2.png").read_bytes() == (imported / "page-2.png").read_bytes()
         print("Paper placement, embedded image and stitched RGBA match")
 
 if __name__ == "__main__":

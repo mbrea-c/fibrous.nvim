@@ -1,6 +1,8 @@
 """Rasterize Typst pages in bounded batches on a shared terminal-row grid."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import filecmp
 import json
 import math
 import multiprocessing
@@ -74,11 +76,9 @@ def paint_band(directory, config, page, sheet, white, origin, bh):
     return band
 
 
-def paint_batch(task):
-    page, config, start, stop, xml = task
-    directory = page.source.parent
+@contextmanager
+def sheets(page, config, xml=None):
     root = ET.fromstring(xml) if xml is not None else ET.parse(page.source).getroot()
-    width, row_px = config["width"], config["row_px"]
     sheet = white = None
     try:
         if config.get("effects"):
@@ -93,6 +93,19 @@ def paint_batch(task):
         else:
             sheet = Sheet(root)
 
+        yield sheet, white
+    finally:
+        if sheet is not None:
+            sheet.close()
+        if white is not None:
+            white.close()
+
+
+def paint_batch(task):
+    page, config, start, stop, xml = task
+    directory = page.source.parent
+    width, row_px = config["width"], config["row_px"]
+    with sheets(page, config, xml) as (sheet, white):
         band, band_top = None, -1
         for row in range(start, stop, page.stride):
             index = page.first_image + row // page.stride
@@ -114,11 +127,6 @@ def paint_batch(task):
                 tile.save(out)
             else:
                 save(tile, out)
-    finally:
-        if sheet is not None:
-            sheet.close()
-        if white is not None:
-            white.close()
 
 
 def batches(pages, config, workers):
@@ -141,6 +149,61 @@ def batches(pages, config, workers):
             fragment.extend(node for node, box in zip(root, bounds)
                             if box is None or (box[0] <= bottom and box[1] >= top))
             yield page, config, start, stop, ET.tostring(fragment)
+
+
+def fixed_part(task):
+    page, config, top, bottom = task
+    width = config["width"]
+    part = Image.new("RGB", (width, bottom - top))
+    with sheets(page, config) as (sheet, white):
+        for y in range(top, bottom, BAND):
+            height = min(BAND, bottom - y)
+            band = paint_band(page.source.parent, config, page.number, sheet, white, y, height)
+            part.paste(band, (0, y - top))
+    return top, part.height, part.tobytes()
+
+
+def paint_fixed(pool, pages, config, workers):
+    # One physical page is one terminal image, but its canonical bands are
+    # independent. Assemble one page at a time to bound the parent's memory.
+    width = config["width"]
+    for page in pages:
+        height = page.pixel_height
+        step = max(1, math.ceil(height / BAND / workers)) * BAND
+        tasks = ((page, config, y, min(y + step, height)) for y in range(0, height, step))
+        tile = Image.new("RGB", (width, height))
+        for y, rows, data in pool.imap_unordered(fixed_part, tasks):
+            tile.paste(Image.frombytes("RGB", (width, rows), data), (0, y))
+        save(tile, page.source.parent / f"page-{page.first_image}.png")
+
+
+def reuse_fixed(pages, previous):
+    pending = []
+    for page in pages:
+        old = previous / page.source.name
+        output = f"page-{page.first_image}.png"
+        if not old.is_file() or not (previous / output).is_file():
+            pending.append(page)
+            continue
+        with old.open("rb") as source:
+            _, root = next(ET.iterparse(source, events=("start",)))
+        if tuple(map(float, root.attrib["viewBox"].split()[2:])) != (page.width_pt, page.height_pt):
+            pending.append(page)
+            continue
+        equal = filecmp.cmp(old, page.source, shallow=False)
+        # Stock belongs to this paper and page geometry. Text-dependent layers
+        # and final pixels can be linked only when the compiled SVG also agrees.
+        for prefix, ext in (("stock", "png"), ("ink", "png"), ("mask", "npz")):
+            if equal or prefix == "stock":
+                for y in range(0, page.pixel_height, BAND):
+                    path = previous / f"{prefix}-{page.number}-{y}.{ext}"
+                    if path.is_file():
+                        os.link(path, page.source.parent / path.name)
+        if equal:
+            os.link(previous / output, page.source.parent / output)
+        else:
+            pending.append(page)
+    return pending
 
 
 def paint(directory, config, workers=None):
@@ -168,6 +231,10 @@ def paint(directory, config, workers=None):
     if not pages:
         raise ValueError("No sheets produced")
 
+    pending = pages
+    if not dynamic and config.get("effects") and config.get("previous"):
+        pending = reuse_fixed(pages, Path(config["previous"]))
+
     if workers is None:
         cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
         # Limit peak working memory on wide or HiDPI previews.
@@ -175,15 +242,19 @@ def paint(directory, config, workers=None):
         tile = max(min(page.stride * row_px, page.pixel_height) for page in pages)
         estimate = (32 << 20) + width * ((BAND + halo * 2) * 180 + tile * 10)
         workers = max(1, min(8, cpus, (512 << 20) // estimate))
-    workers = min(workers, len(heights)) if config.get("effects") else 1
-    tasks = batches(pages, config, workers)
+    units = len(heights) if dynamic else sum(math.ceil(p.pixel_height / BAND) for p in pending)
+    workers = min(workers, units) if config.get("effects") else 1
+    tasks = batches(pending, config, workers)
     if workers > 1:
         # Spawn clean processes on macOS. On Linux the fork server keeps forks
         # out of the live Cairo/librsvg process.
         method = "forkserver" if sys.platform.startswith("linux") else "spawn"
         with multiprocessing.get_context(method).Pool(workers) as pool:
-            for _ in pool.imap_unordered(paint_batch, tasks):
-                pass
+            if not dynamic and len(pending) < workers:
+                paint_fixed(pool, pending, config, workers)
+            else:
+                for _ in pool.imap_unordered(paint_batch, tasks):
+                    pass
     else:
         for task in tasks:
             paint_batch(task)

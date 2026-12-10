@@ -2,8 +2,10 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 
 assets = Path(__file__).resolve().parents[1] / "typeset"
 markdown = r"""- [x] **done**
@@ -18,6 +20,8 @@ markdown = r"""- [x] **done**
 | Name | Count |
 | :--- | ----: |
 | Apples | 12 |
+
+---
 
 > [!TIP]
 > Keep this ~~handy~~ note.[^sample]
@@ -54,6 +58,37 @@ with tempfile.TemporaryDirectory() as tmp:
     for fill in ("111111", "eeeeee"):
         source = f'#set text(fill: rgb("#{fill}"))\n' + doc
         subprocess.run(["typst", "compile", "-", f"{tmp}/page-{{p}}.svg"], input=source, text=True, check=True)
+        # Isolate Markdown rules from math glyphs and footnote decorations.
+        rules = subprocess.check_output(cmd, input="| A | B |\n|---|---|\n| x | y |\n\n---", text=True)
+        rule_page = f'#set page(width: 200pt, height: 100pt, margin: 0pt)\n#set text(fill: rgb("#{fill}"))\n' + rules
+        subprocess.run(["typst", "compile", "-", f"{tmp}/rules.svg"], input=rule_page, text=True, check=True)
+        svg = ET.parse(f"{tmp}/rules.svg")
+        pens = [p.get("stroke") for p in svg.iter() if p.get("stroke")]
+        assert pens and all(p.startswith("#" + fill) for p in pens), pens
+        parents = {node: parent for parent in svg.iter() for node in parent}
+        for line in (p for p in svg.iter() if p.get("stroke")):
+            x = 0
+            node = line
+            while node is not None:
+                translation = re.match(r"translate\(([-.\d]+)", node.get("transform", ""))
+                if translation:
+                    x += float(translation[1])
+                node = parents.get(node)
+            width = float(re.search(r"h ([-.\d]+)", line.get("d"))[1])
+            assert abs(x + width / 2 - 100) < 0.5, "off-centre rule in 200pt column"
         marks = json.loads(subprocess.check_output(
             ["typst", "query", "-", "<docshow-anchor>", "--field", "value"], input=source, text=True))
         assert any(m["line"] == 1 for m in marks) and len(marks) >= 4, marks
+    for size, body in [(9, "A first line.\n\nNext line."), (18, "# First heading\n\nNext line.")]:
+        marked = subprocess.check_output(cmd, input=body, text=True,
+            env={**os.environ, "FIBROUS_TYPESET_MARKER": "1"})
+        prefix = (f'#set page(width: 180pt, margin: 0pt)\n#set text(size: {size}pt)\n'
+                  '#let fibrous-marker-color = rgb("#bc6543")\n#show: body => pad(left: 1.15em, body)\n')
+        subprocess.run(["typst", "compile", "-", f"{tmp}/marked.svg"], input=prefix + marked, text=True, check=True)
+        svg = ET.parse(f"{tmp}/marked.svg")
+        marker = next(p for p in svg.iter() if p.get("fill") == "#bc6543")
+        parent = next(g for g in svg.iter() if marker in list(g))
+        baseline = float(parent.get("transform").removeprefix("translate(").rstrip(")").split()[1])
+        first = next(g for g in svg.iter() if g.get("transform", "").startswith("matrix(1 0 0 -1 "))
+        text_baseline = float(first.get("transform").rstrip(")").split()[-1])
+        assert abs(baseline - text_baseline) < 0.01, (baseline, text_baseline)

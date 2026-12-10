@@ -48,6 +48,7 @@ path = np.zeros(mask.shape, dtype=np.uint8)
 path[30, 25:40] = 255
 cover, tint = ink(mask, x, y, 40, seed, path, 3)
 assert cover[30, 33] > .06 and cover[31, 33] == 0
+assert cover[30, 35] == 0, "wick extends more than seven pixels at 3x"
 assert np.all(cover[18:50, 25:27] == 1)
 assert np.allclose(tint[18:50, 25:27], [48, 41, 33])
 path[30, 30:33] = 0

@@ -39,6 +39,10 @@
               runHook postInstall
             '';
           };
+          paperKernels = pkgs.runCommand "fibrous-paper-kernels" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
+            mkdir -p "$out/lib"
+            rustc -O --crate-type cdylib ${self}/typeset/ink.rs -o "$out/lib/ink${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+          '';
           mkFibrous = pkgs.lib.makeOverridable (
             { withRustMarkdown ? false }:
             pkgs.vimUtils.buildVimPlugin {
@@ -72,6 +76,7 @@
               exec ${pkgs.typst}/bin/typst "$@"
             ''} "$out/bin/fibrous-typeset-typst"
             ln -s ${pkgs.writeShellScript "typeset-painter" ''
+              export FIBROUS_PAPER_KERNELS="${paperKernels}/lib/ink${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export FIBROUS_DEFLATE="${pkgs.libdeflate}/lib/libdeflate${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export OPENBLAS_NUM_THREADS=1
               export FIBROUS_CAIRO="${pkgs.cairo}/lib/libcairo${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"

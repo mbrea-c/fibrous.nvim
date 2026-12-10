@@ -157,7 +157,7 @@ return function(ctx, props)
         seed = props.seed or "preview",
         anchors = false,
         prefetch = handle.prefetch,
-        layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}, props.surface_hl),
+        layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}, props.surface_hl, props.leading_marker_hl),
       })
     else
       handle:detach()
@@ -172,6 +172,7 @@ return function(ctx, props)
     props.text,
     props.base_dir or false,
     props.seed or false,
+    props.leading_marker_hl or false,
     props.style or false,
     props.paper or false,
     normal.fg or false,

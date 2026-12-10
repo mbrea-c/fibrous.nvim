@@ -28,7 +28,7 @@ function M.editor_colors(surface_hl)
   return normal
 end
 
-function M.options(width, cell, paper, style, surface_hl)
+function M.options(width, cell, paper, style, surface_hl, marker_hl)
   local normal = M.editor_colors(surface_hl)
   local light = vim.o.background == "light"
   local print_mode = style.colors == "Print"
@@ -79,7 +79,12 @@ function M.options(width, cell, paper, style, surface_hl)
     ),
     "#set text(" .. table.concat(text, ", ") .. ")",
   }
-  if style.heading_numbering then
+  if marker_hl then
+    local color = not (material or print_mode) and M.editor_colors(marker_hl).fg or fg
+    rules[#rules + 1] = ('#let fibrous-marker-color = rgb("#%06x")'):format(color or fg)
+    rules[#rules + 1] = "#show: body => pad(left: 1.15em, body)"
+  end
+  if style.heading_numbering or (material and style.heading_numbering == nil) then
     rules[#rules + 1] = '#set heading(numbering: "1.1")'
   end
   if style.heading_font then
@@ -90,6 +95,7 @@ function M.options(width, cell, paper, style, surface_hl)
   end
   return {
     settings = table.concat(rules, "\n"),
+    prompt_marker = marker_hl ~= nil,
     aliases = aliases,
     cols = width,
     cell = cell,
@@ -192,6 +198,7 @@ local function launch(opts, done)
       background = layout.background,
       effects = layout.effects,
       seed = opts.seed or opts.cwd,
+      previous = opts.previous,
       slice_rows = layout.slice_rows or 32,
     }
     run({ tool("python3"), assets .. "/paint.py", dir }, vim.json.encode(config), function(output)
@@ -320,7 +327,8 @@ local function launch(opts, done)
           convert(table.concat(bindings, "\n") .. "\n" .. document)
         end)
       end,
-      { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "" }
+      { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "",
+        FIBROUS_TYPESET_MARKER = layout.prompt_marker and "1" or "" }
     )
   end)
   if not ok then

@@ -130,5 +130,22 @@ function Pandoc(doc)
     assert(file:write(pandoc.json.encode(fences)))
     assert(file:close())
   end
+  local prompt = os.getenv("FIBROUS_TYPESET_MARKER") == "1"
+  doc.meta["prompt-marker"] = prompt
+  if prompt then
+    -- The zero-width mark shares the first text baseline, including headings.
+    -- A block-first prompt gets its mark in the same gutter at the block top.
+    for i, block in ipairs(doc.blocks) do
+      if not (block.t == "RawBlock" and block.text:find("<docshow-anchor>", 1, true)) then
+        if block.t == "Para" or block.t == "Plain" or block.t == "Header" then
+          block.content:insert(1, pandoc.RawInline("typst", "#fibrous-marker;"))
+          doc.blocks[i] = block
+        else
+          doc.blocks:insert(i, pandoc.RawBlock("typst", "#place(top + left, dy: 0.65em, fibrous-marker)"))
+        end
+        break
+      end
+    end
+  end
   return doc
 end

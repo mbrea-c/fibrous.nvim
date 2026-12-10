@@ -2,8 +2,8 @@ local M = {}
 M.defaults = {
   grain = { on = true, amount = 67 },
   bleed = { on = true, amount = 55 },
-  crease = { on = true, amount = 42, count = 2 },
-  coffee = { on = true, amount = 46, count = 1 },
+  crease = { on = true, amount = 42, count = 24 },
+  coffee = { on = true, amount = 46, count = 24 },
 }
 function M.settings(values)
   vim.validate("paper_effects", values, "table", true)

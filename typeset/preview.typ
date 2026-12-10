@@ -1,4 +1,10 @@
-#let horizontalrule = line(start: (25%, 0%), end: (75%, 0%))
+#let horizontalrule = context line(start: (25%, 0%), end: (75%, 0%), stroke: 0.65pt + text.fill)
+$if(prompt-marker)$
+#let fibrous-marker = context box(width: 0pt, height: 0pt,
+  place(top + right, dx: -0.32em, dy: -0.60em,
+    polygon(fill: fibrous-marker-color, stroke: none, (0pt, 0pt), (0.19em, 0pt),
+      (0.49em, 0.30em), (0.19em, 0.60em), (0pt, 0.60em), (0.30em, 0.30em))))
+$endif$
 #let docshow-box(checked) = context {
   let pen = 0.85pt + text.fill
   box(width: 0.86em, height: 0.86em, baseline: 8%, radius: 0.12em,
@@ -15,9 +21,9 @@
   width: 100%, inset: (left: 0.8em), stroke: (left: 1.4pt + text.fill), body)
 #show: doc => context {
   let rule = text.fill.transparentize(68%)
-  set table(inset: (x: 0.55em, y: 0.32em), stroke: (bottom: 0.45pt + rule))
+  set table(inset: (x: 0.55em, y: 0.32em), stroke: (rest: none, bottom: 0.45pt + rule))
   set table.hline(stroke: 0.85pt + text.fill.transparentize(25%))
-  show table: it => block(width: 100%, align(left, it))
+  show table: it => align(center, it)
   doc
 }
 #show figure.where(kind: table): set figure.caption(position: top)
