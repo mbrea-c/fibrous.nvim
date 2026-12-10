@@ -82,15 +82,18 @@ local function draw_border(c, rect, b, hl_override, fill)
 			c:put(x, y1, ch, hl, cw)
 		end
 	end
+	local surface = c.base or c
+	local first_row = math.max(y0 + s.top, surface.top or 0)
+	local last_row = math.min(y1 - s.bottom, surface.h - 1)
 	if s.left == 1 then
 		local ch, cw = b.chars.left, char_width(b.chars.left)
-		for y = y0 + s.top, y1 - s.bottom do
+		for y = first_row, last_row do
 			c:put(x0, y, ch, hl, cw)
 		end
 	end
 	if s.right == 1 then
 		local ch, cw = b.chars.right, char_width(b.chars.right)
-		for y = y0 + s.top, y1 - s.bottom do
+		for y = first_row, last_row do
 			c:put(x1, y, ch, hl, cw)
 		end
 	end
@@ -160,10 +163,11 @@ local function visit(c, node, fill)
 
 	if node.kind == "text" then
 		local content = node.content
-		for i, line in ipairs(node.lines) do
-			if i > content.h then
-				break
-			end
+		local surface = c.base or c
+		local first = math.max(1, (surface.top or 0) - content.y + 1)
+		local last = math.min(#node.lines, content.h, surface.h - content.y)
+		for i = first, last do
+			local line = node.lines[i]
 			local y = content.y + i - 1
 			local runs = node.line_runs and node.line_runs[i]
 			if runs then

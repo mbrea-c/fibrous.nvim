@@ -1,0 +1,213 @@
+local ui = require("fibrous.inline.components")
+local typeset = require("fibrous.typeset")
+local render = require("fibrous.typeset.render")
+local image = require("fibrous.image")
+
+local function Page(ctx, props)
+  local memo = ctx.use_ref()
+  if memo.path ~= props.path then
+    local file = assert(io.open(props.path, "rb"))
+    memo.data = file:read("*a")
+    file:close()
+    memo.path = props.path
+  end
+  return { comp = ui.image, props = { data = memo.data, cols = props.cols, rows = props.rows } }
+end
+
+-- One viewport observer per buffer, regardless of the number of transcript entries.
+local observers = {}
+local function schedule(group)
+  if group.pending then
+    return
+  end
+  group.pending = true
+  vim.schedule(function()
+    group.pending = false
+    if observers[group.buf] ~= group then
+      return
+    end
+    local win = vim.fn.win_findbuf(group.buf)[1]
+    local view = win and vim.fn.getwininfo(win)[1]
+    if view then
+      for update in pairs(group.listeners) do
+        update(view.topline - 1, view.height)
+      end
+    end
+  end)
+end
+local function observe(buf, update)
+  local group = observers[buf]
+  if not group then
+    group = { buf = buf, listeners = {} }
+    observers[buf] = group
+    group.id = vim.api.nvim_create_augroup("FibrousTypeset" .. buf, { clear = true })
+    vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "BufWinEnter", "ColorScheme" }, {
+      group = group.id,
+      callback = function()
+        schedule(group)
+      end,
+    })
+    group.unsubscribe = image.on_change(function()
+      schedule(group)
+    end)
+  end
+  group.listeners[update] = true
+  schedule(group)
+  return function()
+    group.listeners[update] = nil
+    if not next(group.listeners) then
+      observers[buf] = nil
+      group.unsubscribe()
+      vim.api.nvim_del_augroup_by_id(group.id)
+    end
+  end
+end
+
+local function window(result, top, height)
+  if not result or top >= result.total_rows or top + height <= 0 then
+    return 0, 0
+  end
+  local function index(row)
+    local lo, hi = 1, #result.offsets
+    while lo < hi do
+      local mid = math.ceil((lo + hi) / 2)
+      if result.offsets[mid] <= row then
+        lo = mid
+      else
+        hi = mid - 1
+      end
+    end
+    return lo
+  end
+  return math.max(1, index(top) - 1), math.min(#result.pages, index(top + height - 1) + 1)
+end
+
+return function(ctx, props)
+  local box = ctx.use_ref()
+  if not box.preview then
+    box.preview = props.preview or typeset.new()
+  end
+  local handle = props.preview or box.preview
+  local status = typeset.use_status(ctx, handle)
+  local tick = ctx.use_state(0)
+  local function notify()
+    tick.set(tick.get() + 1)
+  end
+  box.handle = handle
+  if not box.layout then
+    box.update = function(top, height)
+      local rect = box.rect
+      if not rect then
+        return
+      end
+      top = top - rect.y
+      box.top, box.height = top, height
+      local near = top < rect.h + height and top + 2 * height > 0
+      box.handle.prefetch = top >= rect.h or top + height <= 0
+      local result = box.handle.item and box.handle.item.result
+      local first, last = window(result, top, height)
+      local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+      local signature = table.concat(
+        { near and 1 or 0, rect.w, first, last, image.epoch(), normal.fg or 0, normal.bg or 0 },
+        "/"
+      )
+      if signature ~= box.signature then
+        box.signature, box.near, box.width = signature, near, rect.w
+        notify()
+      end
+    end
+    box.layout = function(buf, rect)
+      if box.rect and box.buf == buf and vim.deep_equal(box.rect, rect) then
+        return
+      end
+      box.rect = rect
+      if box.buf ~= buf then
+        if box.stop then
+          box.stop()
+        end
+        box.buf, box.stop = buf, observe(buf, box.update)
+      end
+      schedule(observers[buf])
+    end
+  end
+  ctx.use_effect(function()
+    return function()
+      if box.stop then
+        box.stop()
+        box.stop = nil
+      end
+      if props.preview then
+        handle:detach()
+      else
+        handle:dispose()
+      end
+    end
+  end, { handle })
+  local width = math.max(1, math.min(296, box.width or 1))
+  local cell = image.cell_px()
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  ctx.use_effect(function()
+    if box.near then
+      handle:request({
+        text = props.text,
+        cwd = props.base_dir or vim.fn.getcwd(),
+        seed = props.seed or "preview",
+        anchors = false,
+        prefetch = handle.prefetch,
+        layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}),
+      })
+    else
+      handle:detach()
+    end
+  end, {
+    handle,
+    box.near or false,
+    width,
+    cell.w,
+    cell.h,
+    image.epoch(),
+    props.text,
+    props.base_dir or false,
+    props.seed or false,
+    props.style or false,
+    props.paper or false,
+    normal.fg or false,
+    normal.bg or false,
+  })
+  local children = {}
+  local result = handle.item and handle.item.result
+  if result and result.offsets then
+    local first, last = window(result, box.top or 0, box.height or 24)
+    local used = 0
+    for i = first, last do
+      if i > 0 then
+        local offset = result.offsets[i]
+        if offset > used then
+          children[#children + 1] = { comp = ui.col, props = { height = offset - used } }
+        end
+        children[#children + 1] = {
+          comp = Page,
+          key = result.pages[i],
+          memo = true,
+          props = { path = result.pages[i], cols = result.cols, rows = result.heights[i] },
+        }
+        used = offset + result.heights[i]
+      end
+    end
+    if used < result.total_rows then
+      children[#children + 1] = { comp = ui.col, props = { height = result.total_rows - used } }
+    end
+  elseif not box.near and status.result and status.result.total_rows then
+    children[1] = { comp = ui.col, props = { height = status.result.total_rows } }
+  else
+    children[1] = props.fallback
+      or { comp = ui.markdown, props = { text = props.text, source = props.source } }
+    if status.error then
+      children[2] = {
+        comp = ui.label,
+        props = { text = status.error.message:match("[^\n]+"), style = { text_hl = "DiagnosticWarn" } },
+      }
+    end
+  end
+  return { comp = ui.col, props = { on_viewport_layout = box.layout, grow = props.grow }, children = children }
+end

@@ -63,6 +63,24 @@
           fibrous = mkFibrous { };
           fibrous-rust-markdown = fibrous.override { withRustMarkdown = true; };
           markdown-native = nativeMarkdown;
+          # Optional runtimepath entry. Ordinary Fibrous UIs need no render tools.
+          typeset-tools = pkgs.runCommand "fibrous-typeset-tools" {} ''
+            mkdir -p "$out/bin"
+            ln -s ${pkgs.pandoc}/bin/pandoc "$out/bin/fibrous-typeset-pandoc"
+            ln -s ${pkgs.writeShellScript "typeset-typst" ''
+              export TYPST_FONT_PATHS="''${TYPST_FONT_PATHS:+$TYPST_FONT_PATHS:}${pkgs.dejavu_fonts}/share/fonts"
+              exec ${pkgs.typst}/bin/typst "$@"
+            ''} "$out/bin/fibrous-typeset-typst"
+            ln -s ${pkgs.writeShellScript "typeset-painter" ''
+              export FIBROUS_CAIRO="${pkgs.cairo}/lib/libcairo${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              export FIBROUS_RSVG="${pkgs.librsvg}/lib/librsvg-2${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              export PYTHONDONTWRITEBYTECODE=1
+              exec ${pkgs.python3.withPackages (ps: [ps.pillow ps.numpy])}/bin/python3 "$@"
+            ''} "$out/bin/fibrous-typeset-python3"
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              ln -s ${pkgs.fontconfig}/bin/fc-match "$out/bin/fibrous-typeset-fc-match"
+            ''}
+          '';
         }
       );
 
@@ -213,6 +231,13 @@
       # `nix flake check` runs the full test suite in the build sandbox, in a
       # fully isolated headless Neovim (no user config, no plugins).
       checks = forAllSystems (pkgs: {
+        typeset = pkgs.runCommandLocal "fibrous-typeset-paper" { nativeBuildInputs = [pkgs.typst]; } ''
+          export HOME="$TMPDIR"
+          painter=${self.packages.${pkgs.stdenv.hostPlatform.system}.typeset-tools}/bin/fibrous-typeset-python3
+          "$painter" ${self}/tests/typeset_parity.py
+          "$painter" ${self}/tests/typeset_paper.py
+          touch "$out"
+        '';
         package = pkgs.runCommandLocal "fibrous-package" { nativeBuildInputs = [ pkgs.neovim ]; } ''
           export HOME="$TMPDIR"
           export FIBROUS_PACKAGE=${self.packages.${pkgs.stdenv.hostPlatform.system}.default}

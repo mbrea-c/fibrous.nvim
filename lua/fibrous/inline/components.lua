@@ -563,4 +563,11 @@ function M.diff(ctx, props)
   return require("fibrous.doc.diff").component(ctx, props)
 end
 
+function M.typeset_markdown(ctx, props)
+  if props.viewport then
+    return {comp = require("fibrous.typeset.buffer").component, props = props}
+  end
+  return {comp = require("fibrous.typeset.component"), props = props}
+end
+
 return M

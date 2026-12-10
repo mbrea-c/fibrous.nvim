@@ -668,7 +668,7 @@ function M.new(opts)
 				if target.visible_band then
 					target.visible_band, target.prev_lines, target.prev_hl_rows, target.canvas = nil, nil, nil, nil
 				end
-				layout.compute(t_tree, { width = cw, height = ch })
+				layout.compute(t_tree, { width = cw, height = ch, buffer = target.bufnr })
 				damage = flush_target(target, t_tree, cw, ch or t_tree.size.h)
 			end
 			note_damage(target, damage)

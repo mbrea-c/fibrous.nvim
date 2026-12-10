@@ -466,7 +466,7 @@ local function main_bound(child, key, horizontal)
 end
 
 ---@param node table
-local function layout_children(node)
+local function layout_children(node, buffer)
 	local props = node.props or {}
 	local children = node.children or {}
 	local gap = props.gap or 0
@@ -615,9 +615,9 @@ local function layout_children(node)
 		end
 
 		if horizontal then
-			layout(child, pos, c.y + cross_off, main, cross_size, child_clip)
+			layout(child, pos, c.y + cross_off, main, cross_size, child_clip, buffer)
 		else
-			layout(child, c.x + cross_off, pos, cross_size, main, child_clip)
+			layout(child, c.x + cross_off, pos, cross_size, main, child_clip, buffer)
 		end
 		acc_spacing = acc_spacing + spacing
 		pos = pos + main + gap + math.floor(acc_spacing + 0.5) - math.floor(acc_spacing - spacing + 0.5)
@@ -629,7 +629,7 @@ end
 ---@param y integer  margin-box origin row (0-indexed)
 ---@param w integer  assigned margin-box width
 ---@param h integer  assigned margin-box height
-function layout(node, x, y, w, h, inherited_clip)
+function layout(node, x, y, w, h, inherited_clip, buffer)
 	-- Memoized skip (see measure): a reused node assigned the same margin box
 	-- keeps its whole subtree's rects. When a sibling's size change shifts it,
 	-- the args differ and the subtree re-positions normally — the memo makes
@@ -659,6 +659,10 @@ function layout(node, x, y, w, h, inherited_clip)
 		h = node.rect.h - box.v_inner(r),
 	}
 
+	if buffer and node.props and node.props.on_viewport_layout then
+		node.props.on_viewport_layout(buffer, node.content)
+	end
+
 	if node.kind == "text" and node.fill then
 		-- Generate the row from the now-final content width (nowrap: the fill fn
 		-- returns exactly that many cells). Runs every layout, so a resize re-fills.
@@ -671,7 +675,7 @@ function layout(node, x, y, w, h, inherited_clip)
 		node.lines, node.line_runs = wrap_by((node.props or {}).wrap, node._text, node._ranges, math.max(node.content.w, 1))
 		node._wrap_w = node.content.w
 	elseif CONTAINERS[node.kind] then
-		layout_children(node)
+		layout_children(node, buffer)
 	end
 end
 
@@ -686,7 +690,7 @@ end
 ---@return table tree  the same tree, annotated
 function M.compute(tree, opts)
 	measure(tree, opts.width)
-	layout(tree, 0, opts.origin_y or 0, opts.width, opts.height or tree.size.h)
+	layout(tree, 0, opts.origin_y or 0, opts.width, opts.height or tree.size.h, nil, opts.buffer)
 	return tree
 end
 

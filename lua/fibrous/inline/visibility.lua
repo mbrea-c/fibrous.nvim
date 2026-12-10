@@ -134,6 +134,13 @@ function M:range(count)
 	return first, last
 end
 
+-- Half-open rows relative to the start of an item, including negative values
+-- when the viewport begins in a preceding item.
+function M:visible_rows(index)
+	local top = self.top - self:offset(index - 1)
+	return top, top + self.height
+end
+
 function M:refresh()
 	if not (self.win and vim.api.nvim_win_is_valid(self.win)) then
 		return
@@ -144,7 +151,9 @@ function M:refresh()
 	self.top, self.height, self.tail = view.topline - 1, height, view.topline + height - 1 >= total
 	local guard = self.overscan and math.floor(self.overscan / 2) or height
 	local lo, hi = band(self, self.top, height, guard)
-	if self.count > 0 and self.notify and (lo < self.first or hi > self.last) then
+	local inside_tall = self.paint_start and
+		(self.top < self.paint_start or math.min(total, self.top + height) > self.paint_end)
+	if self.count > 0 and self.notify and (inside_tall or lo < self.first or hi > self.last) then
 		self.notify()
 	end
 end
@@ -267,6 +276,7 @@ function M:flush(target, tree, list, width, ns)
 		and old.width == width
 		and old.first == self.first
 		and old.last == self.last
+		and (not self.paint_start or (self.top >= self.paint_start and math.min(vim.api.nvim_buf_line_count(buf), self.top + self.height) <= self.paint_end))
 	then
 		return
 	end
@@ -284,7 +294,7 @@ function M:flush(target, tree, list, width, ns)
 	end
 
 	local before = self:offset(self.first - 1)
-	Layout.compute(tree, { width = width, origin_y = before })
+	Layout.compute(tree, { width = width, origin_y = before, buffer = buf })
 	local by_index = {}
 	for j, index in ipairs(props.sequences) do
 		by_index[index] = list.children[j].size.h
@@ -292,7 +302,24 @@ function M:flush(target, tree, list, width, ns)
 	for index = self.first, self.last do
 		self:measure(index, by_index[index] or 0)
 	end
-	local band, dirty = Render.paint_band(tree, width, tree.size.h, before, old and old.band)
+	local after = self:offset(self.count) - self:offset(self.last)
+	local total = math.max(1, before + tree.size.h + after)
+	local paint_height = tree.size.h
+	local pad = self.overscan or 2 * self.height
+	if paint_height > 2 * (self.height + 2 * pad) then
+		-- One measured item can cover thousands of rows. Keep its full layout
+		-- for navigation and anchors, and rasterize only the viewport band.
+		local top = self.top
+		if anchor then top = self:offset(anchor - 1) + inside end
+		local last = before + paint_height
+		top = math.max(before, math.min(top, last - self.height))
+		before = math.max(before, top - pad)
+		self.paint_start, self.paint_end = before, math.min(last, top + self.height + pad)
+		paint_height = self.paint_end - before
+	else
+		self.paint_start, self.paint_end = nil, nil
+	end
+	local band, dirty = Render.paint_band(tree, width, paint_height, before, old and old.band)
 	local lines, rows = {}, {}
 	if dirty then
 		for i = 1, #old.lines do
@@ -308,8 +335,6 @@ function M:flush(target, tree, list, width, ns)
 			rows[i] = band.grid:row_spans(i)
 		end
 	end
-	local after = self:offset(self.count) - self:offset(self.last)
-	local total = math.max(1, before + #lines + after)
 	local current = vim.api.nvim_buf_line_count(buf)
 	vim.bo[buf].modifiable = true
 	if not old and target.prev_lines then

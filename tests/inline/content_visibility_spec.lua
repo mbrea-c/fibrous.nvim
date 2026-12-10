@@ -48,4 +48,32 @@ describe("auto visibility in a scroll column", function()
     assert.equal(99996, m:offset(25000))
     assert.equal(11, m:item(m:offset(9)))
   end)
+  it("paints a bounded canvas inside one item spanning many screens", function()
+    local ui = require("fibrous.inline.components")
+    local model = require("fibrous.inline.visibility").new({estimate=2,overscan=5})
+    local paint = require("fibrous.inline.render")
+    local original, peak = paint.paint_band, 0
+    paint.paint_band = function(tree, width, height, ...)
+      peak = math.max(peak,height)
+      return original(tree,width,height,...)
+    end
+    local lines = {}
+    for i = 1, 1200 do lines[i] = "inside " .. i end
+    local app = require("fibrous.inline.mount").floating(function(ctx)
+      model:use_range(ctx,1,true)
+      return {comp=ui.col,props={content_visibility="auto",visibility=model,sequences={1}},
+        children={{comp=ui.text,props={text=table.concat(lines,"\n")}}}}
+    end,{}, {width=40,height=12,mode="scroll"})
+    model:bind(app.winid)
+    vim.api.nvim_win_call(app.winid,function() vim.fn.winrestview({lnum=802,topline=800}) end)
+    model:refresh()
+    local shown = vim.wait(1000,function()
+      return vim.trim(vim.api.nvim_buf_get_lines(app.bufnr,801,802,false)[1] or "")=="inside 802"
+    end)
+    model:close()
+    app.unmount()
+    paint.paint_band = original
+    assert.is_true(shown)
+    assert.is_true(peak < 80, "allocated " .. peak .. " canvas rows")
+  end)
 end)
