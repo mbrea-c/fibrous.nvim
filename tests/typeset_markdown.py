@@ -1,6 +1,7 @@
 """Exercise the Markdown reader, filters, Typst writer and compiler together."""
 from pathlib import Path
 import json
+import os
 import subprocess
 import tempfile
 
@@ -38,6 +39,18 @@ assert all(token in doc for token in ("table.header([#strong[Name]", "#strong[Co
 assert "#docshow-alert[" in doc and "#footnote[" in doc and "#strike[" in doc
 assert "```math" not in doc
 with tempfile.TemporaryDirectory() as tmp:
+    # Read fenced code from the parsed document. A nested fence keeps its
+    # original text, while fenced math still goes through the math writer.
+    payload = '  local s = "#panic(\\"oops\\")"  -- π'
+    nested = "> ~~~lua\n> " + payload + "\n> ~~~\n\n```unknown-lang\n  a&b\n```\n"
+    sidecar = Path(tmp) / "fences.json"
+    preview = subprocess.check_output(cmd, input=markdown + "\n" + nested, text=True,
+                                      env={**os.environ, "FIBROUS_TYPESET_FENCES": str(sidecar)})
+    entries = json.loads(sidecar.read_text())
+    assert entries == [{"language": "lua", "text": payload},
+                       {"language": "unknown-lang", "text": "  a&b"}], entries
+    assert "#fibrous-fences.at(0)" in preview and "#fibrous-fences.at(1)" in preview
+    assert "#fibrous-fences" not in subprocess.check_output(cmd, input=nested, text=True)
     for fill in ("111111", "eeeeee"):
         source = f'#set text(fill: rgb("#{fill}"))\n' + doc
         subprocess.run(["typst", "compile", "-", f"{tmp}/page-{{p}}.svg"], input=source, text=True, check=True)

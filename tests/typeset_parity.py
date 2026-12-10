@@ -1,4 +1,4 @@
-"""Raw RGBA checks from the approved browser specimen, independent of local fonts."""
+"""Font-independent checks for paper stock, fibre-guided ink, folds and coffee."""
 
 import hashlib
 from pathlib import Path
@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "typeset"))
-from paper import random_at, stock, ink, stain, fold, noise
+from paper import random_at, stock, fibre_layers, ink, stain, fold, noise
 
 
 def grid(scale):
@@ -42,29 +42,39 @@ x, y = grid(3)
 mask = np.zeros((72, 120))
 mask[14:53, 24:28] = mask[12:16, 21:43] = 1
 mask[27:29, 49:51] = 128 / 255
-cover, tint = ink(mask, x, y, 40, seed)
-check(
-    tint,
-    255 * cover,
-    "2728c2a9e08ec0bc47faafe61ae83b703e2c4acafc1973175463221f65fd902f",
-)
+# A single absorbent fibre crossing the stroke should carry ink along its
+# length without filling nearby untouched paper or washing out the stroke.
+path = np.zeros(mask.shape, dtype=np.uint8)
+path[30, 25:40] = 255
+cover, tint = ink(mask, x, y, 40, seed, path, 3)
+assert cover[30, 33] > .06 and cover[31, 33] == 0
+assert np.all(cover[18:50, 25:27] == 1)
+assert np.allclose(tint[18:50, 25:27], [48, 41, 33])
+path[30, 30:33] = 0
+dry, _ = ink(mask, x, y, 40, seed, path, 3)
+assert dry[30, 33] == 0
+
+# Ink still follows exactly the same fibres when the texture switch is off.
+sheet = np.full((256, 256, 3), 225, dtype=np.uint8)
+texture, paths = fibre_layers(sheet, sheet.shape[:2], 256, 0, 1, seed, True)
+_, invisible = fibre_layers(None, sheet.shape[:2], 256, 0, 1, seed, True)
+assert np.array_equal(paths, invisible)
+surface = np.any(np.asarray(texture) != sheet, axis=2)
+assert surface[paths > 0].mean() > 0.9
+patches = surface.reshape(4, 64, 4, 64).mean(axis=(1, 3))
+assert patches.max() > 1.5 * patches.min()
 
 x, y = grid(1.5)
 pulp = noise(x, y, 6.6, 6.2, 40, seed + 68)
 grain = noise(x, y, 0.9, 1.2, 40, seed + 70)
-right, corner, slope, arc_x, arc_y, radius, phase = random_at(seed + 39, np.arange(7))
-corner, slope = 40 * (0.21 + 0.13 * corner), 0.56 + 0.34 * slope
-edge_x = 40 - x if right > 0.25 else x
+_, _, _, arc_x, arc_y, radius, phase = random_at(seed + 39, np.arange(7))
 phase *= 6.28
-edge_y = slope * (corner - edge_x) + 1.55 * np.sin(edge_x * 0.05 + phase) + 0.72 * pulp
-d = (y - edge_y) / np.sqrt(1 + slope * slope)
-strength = fold(d, np.maximum(0, 1 - edge_x / (corner + 12)), pulp, grain)
-high = strength > 0
-check(
-    np.where(high[:, :, None], [255, 253, 238], [87, 73, 54]),
-    np.abs(strength) * np.where(high, 236, 115),
-    "8b53a7acc06b7315d49879bb0a4893282f2099e1604f9fd637b16d460470e467",
-)
+distance = np.array([-5, -2, 1, 5])
+shadow_tail, shadow, lip, light_tail = fold(distance, 1, 0, 0)
+assert shadow < shadow_tail < 0 < lip
+assert abs(shadow_tail) > 3 * abs(light_tail)
+assert np.all(fold(distance, 0, 0, 0) == 0)
+assert fold(1, 0.35, 0, 0) < lip
 density = stain(
     x - 40 * (0.95 + 0.13 * arc_x),
     1.2 * (y - 24 * (0.85 + 0.19 * arc_y)),
@@ -78,4 +88,4 @@ check(
     density,
     "ea3d74190b99e4b7b3bdb1e56623a914fe611d7d04351cefd50dc9490082882e",
 )
-print("Stock, ink, crease and coffee RGBA match the approved specimen")
+print("Stock and coffee match the specimen; fibre paths, ink cores and crease lighting verified")

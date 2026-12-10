@@ -112,11 +112,23 @@ function Pandoc(doc)
   doc.blocks = blocks
   doc = doc:walk({ BulletList = tasks, OrderedList = ordered_tasks })
   doc = doc:walk({ Span = unwrap, Div = unwrap })
-  return doc:walk({
+  local sidecar = os.getenv("FIBROUS_TYPESET_FENCES")
+  local fences = {}
+  doc = doc:walk({
     Table = table_header,
     Div = alert,
     CodeBlock = function(block)
       if block.classes[1] == "math" then return pandoc.Para({ pandoc.Math("DisplayMath", block.text) }) end
+      if sidecar and sidecar ~= "" then
+        fences[#fences + 1] = { language = block.classes[1] or "", text = block.text }
+        return pandoc.RawBlock("typst", ("#fibrous-fences.at(%d)"):format(#fences - 1))
+      end
     end,
   })
+  if #fences > 0 then
+    local file = assert(io.open(sidecar, "wb"))
+    assert(file:write(pandoc.json.encode(fences)))
+    assert(file:close())
+  end
+  return doc
 end

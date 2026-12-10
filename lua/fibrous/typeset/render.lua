@@ -1,4 +1,5 @@
 local fonts = require("fibrous.typeset.fonts")
+local syntax = require("fibrous.typeset.syntax")
 local M = {}
 local assets = vim.fs.normalize(
   vim.fs.joinpath(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2))), "../../../typeset")
@@ -94,6 +95,7 @@ function M.options(width, cell, paper, style, surface_hl)
     cell = cell,
     ppi = ppi,
     dynamic = not sheet,
+    syntax_revision = not (print_mode or material) and syntax.revision or nil,
     effects = material and require("fibrous.typeset.paper").settings(style.paper_effects) or nil,
     background = ("%06x"):format(bg),
   }
@@ -116,12 +118,12 @@ local function launch(opts, done)
     end
     done(result, err, err and stage or nil)
   end
-  local function run(argv, stdin, next_step)
+  local function run(argv, stdin, next_step, env)
     stage = vim.fs.basename(argv[1]):gsub("^fibrous%-typeset%-", "")
     local ok, proc = pcall(
       vim.system,
       argv,
-      { stdin = stdin, cwd = opts.cwd, text = true },
+      { stdin = stdin, cwd = opts.cwd, text = true, env = env },
       vim.schedule_wrap(function(out)
         job = nil
         if stopped then
@@ -271,6 +273,7 @@ local function launch(opts, done)
       end
       return paint(vim.deepcopy(opts.reuse.source_anchors or {}))
     end
+    local fences = dir .. "/fences.json"
     run(
       {
         tool("pandoc"),
@@ -285,7 +288,12 @@ local function launch(opts, done)
       },
       opts.text,
       function(typ)
-        local document = opts.layout.settings .. "\n" .. typ
+        local definitions = ""
+        if layout.syntax_revision and vim.fn.filereadable(fences) == 1 then
+          definitions = syntax.definitions(vim.json.decode(table.concat(vim.fn.readfile(fences), "\n")))
+          vim.uv.fs_unlink(fences)
+        end
+        local document = layout.settings .. "\n" .. definitions .. typ
         if not next(opts.layout.aliases) then
           convert(document)
           return
@@ -311,7 +319,8 @@ local function launch(opts, done)
           end
           convert(table.concat(bindings, "\n") .. "\n" .. document)
         end)
-      end
+      end,
+      { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "" }
     )
   end)
   if not ok then

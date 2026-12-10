@@ -2,6 +2,7 @@ local ui = require("fibrous.inline.components")
 local typeset = require("fibrous.typeset")
 local render = require("fibrous.typeset.render")
 local image = require("fibrous.image")
+local syntax = require("fibrous.typeset.syntax")
 
 local function Page(ctx, props)
   local memo = ctx.use_ref()
@@ -95,6 +96,7 @@ return function(ctx, props)
   end
   box.handle = handle
   box.surface_hl = props.surface_hl
+  box.editor = not props.style or not props.style.colors or props.style.colors == "Editor"
   if not box.layout then
     box.update = function(top, height)
       local rect = box.rect
@@ -109,7 +111,7 @@ return function(ctx, props)
       local first, last = window(result, top, height)
       local normal = render.editor_colors(box.surface_hl)
       local signature = table.concat(
-        { near and 1 or 0, rect.w, first, last, image.epoch(), normal.fg or 0, normal.bg or 0 },
+        { near and 1 or 0, rect.w, first, last, image.epoch(), normal.fg or 0, normal.bg or 0, box.editor and syntax.revision or 0 },
         "/"
       )
       if signature ~= box.signature then
@@ -174,6 +176,7 @@ return function(ctx, props)
     props.paper or false,
     normal.fg or false,
     normal.bg or false,
+    box.editor and syntax.revision or false,
   })
   local children = {}
   local result = handle.item and handle.item.result

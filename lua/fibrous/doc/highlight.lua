@@ -36,17 +36,18 @@ local compute
 -- Highlight `text` as `lang`. Returns a span list, or nil to degrade to plain.
 ---@param text string
 ---@param lang string|nil
+---@param qualified boolean|nil Use language-specific capture groups and query priorities.
 ---@return table[]|nil
-function M.code(text, lang)
+function M.code(text, lang, qualified)
   if not lang or lang == "" or text == "" then
     return nil
   end
-  local key = lang .. "\0" .. text
+  local key = (qualified and "qualified:" or "") .. lang .. "\0" .. text
   local hit = cache[key]
   if hit ~= nil then
     return hit or nil
   end
-  local result = compute(text, lang)
+  local result = compute(text, lang, qualified)
   if cache_n >= CACHE_MAX then
     cache, cache_n = {}, 0
   end
@@ -62,9 +63,10 @@ end
 -- pure reshape of its (cached) result, so it adds no second cache.
 ---@param text string
 ---@param lang string|nil
+---@param qualified boolean|nil
 ---@return table[][]|nil
-function M.code_lines(text, lang)
-  local spans = M.code(text, lang)
+function M.code_lines(text, lang, qualified)
+  local spans = M.code(text, lang, qualified)
   if not spans then
     return nil
   end
@@ -87,7 +89,7 @@ function M.code_lines(text, lang)
   return lines
 end
 
-function compute(text, lang)
+function compute(text, lang, qualified)
   local ts = vim.treesitter
   if not (ts and ts.get_string_parser and ts.query and ts.query.get) then
     return nil
@@ -106,6 +108,7 @@ function compute(text, lang)
   -- last-wins per byte: later (deeper) captures override, matching treesitter's
   -- own precedence closely enough for a single-language block.
   local by_byte = {}
+  local priorities = qualified and {} or nil
   local any = false
 
   -- Metadata captures, not colours: @spell covers the inside of every comment
@@ -117,15 +120,26 @@ function compute(text, lang)
     if not q then
       return
     end
-    for id, node in q:iter_captures(tree:root(), text, 0, -1) do
+    for id, node, metadata in q:iter_captures(tree:root(), text, 0, -1) do
       local name = q.captures[id]
       if name and name:sub(1, 1) ~= "_" and not NONHL[name] then
         local sr, sc, er, ec = node:range()
         local s = (starts[sr] or 0) + sc
         local e = (starts[er] or 0) + ec
         local hl = "@" .. name
+        local priority
+        if qualified then
+          hl = hl .. "." .. ltree:lang()
+          local capture = metadata[id] or {}
+          priority = tonumber(capture.priority or metadata.priority) or 100
+          local range = ts.get_range(node, text, capture)
+          s, e = range[3], range[6]
+        end
         for b = s, math.min(e, #text) - 1 do
-          by_byte[b] = hl
+          if not priorities or priority >= (priorities[b] or -math.huge) then
+            by_byte[b] = hl
+            if priorities then priorities[b] = priority end
+          end
           any = true
         end
       end
