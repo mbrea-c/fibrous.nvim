@@ -1,230 +1,204 @@
-"""Paint Typst's vector pages in terminal-row-aligned strips in a worker process."""
+"""Rasterize Typst pages in bounded batches on a shared terminal-row grid."""
 
-import ctypes as C
-import ctypes.util
+from dataclasses import dataclass
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
+import signal
 import sys
 import xml.etree.ElementTree as ET
 
-
-def library(name):
-    path = os.environ.get(
-        "FIBROUS_" + name.upper().split("-")[0]
-    ) or ctypes.util.find_library(name)
-    if not path:
-        raise RuntimeError("Install " + name + " for typeset Markdown")
-    return C.CDLL(path)
+import numpy as np
+from PIL import Image
+from paper import paint_paper
+from png import atomic_file, save
+from svg import HREF, SVG, Sheet, text_bounds
 
 
-def bind(lib, name, result, *args):
-    func = getattr(lib, name)
-    func.restype, func.argtypes = result, args
-    return func
+BAND = 256
 
 
-ptr, integer, number = C.c_void_p, C.c_int, C.c_double
-cairo, rsvg = library("cairo"), library("rsvg-2")
-new_surface = bind(cairo, "cairo_image_surface_create", ptr, integer, integer, integer)
-surface_status = bind(cairo, "cairo_surface_status", integer, ptr)
-context = bind(cairo, "cairo_create", ptr, ptr)
-destroy_context = bind(cairo, "cairo_destroy", None, ptr)
-destroy_surface = bind(cairo, "cairo_surface_destroy", None, ptr)
-translate = bind(cairo, "cairo_translate", None, ptr, number, number)
-scale = bind(cairo, "cairo_scale", None, ptr, number, number)
-set_rgb = bind(cairo, "cairo_set_source_rgb", None, ptr, number, number, number)
-fill = bind(cairo, "cairo_paint", None, ptr)
-pixels = bind(cairo, "cairo_image_surface_get_data", ptr, ptr)
-flush = bind(cairo, "cairo_surface_flush", None, ptr)
-load_svg = bind(rsvg, "rsvg_handle_new_from_data", ptr, C.c_char_p, C.c_size_t, ptr)
-unref = bind(rsvg, "g_object_unref", None, ptr)
+@dataclass
+class Page:
+    source: Path
+    number: int
+    width_pt: float
+    height_pt: float
+    pixel_height: int
+    rows: int
+    stride: int
+    first_image: int
 
 
-class Rectangle(C.Structure):
-    _fields_ = [(name, number) for name in ("x", "y", "width", "height")]
+def halo_pixels(width, width_pt):
+    return max(4, math.ceil(14 * width / (width_pt * 96 / 72)))
 
 
-draw = bind(
-    rsvg, "rsvg_handle_render_document", integer, ptr, ptr, C.POINTER(Rectangle), ptr
-)
+def paint_band(directory, config, page, sheet, white, origin, bh):
+    width, effects = config["width"], config.get("effects")
+    if effects:
+        # Immutable pre-composite rasters are reusable across settings edits.
+        halo = halo_pixels(width, sheet.bounds.width)
+        cache = directory / f"mask-{page}-{origin}.npz"
+        if cache.exists():
+            with np.load(cache) as data:
+                black, light = data["black"], data["white"]
+        else:
+            black = sheet.tile(width, bh + 2 * halo, origin - halo)
+            light = white.tile(width, bh + 2 * halo, origin - halo)
+            with atomic_file(cache) as stream:
+                np.savez_compressed(stream, black=black, white=light)
+        band = paint_paper(
+            black,
+            light,
+            origin - halo,
+            halo,
+            config,
+            page,
+            width / (sheet.bounds.width * 96 / 72),
+            sheet.bounds.height * 96 / 72,
+            directory,
+        )
+    else:
+        raw = sheet.tile(width, bh, origin, config["background"])
+        band = Image.frombytes(
+            "RGB",
+            (width, bh),
+            raw.tobytes(),
+            "raw",
+            "BGRX" if sys.byteorder == "little" else "XRGB",
+        )
+
+    return band
 
 
-class Sheet:
-    def __init__(self, xml):
-        self.bounds = Rectangle(*map(float, xml.get("viewBox").split()))
-        data = ET.tostring(xml)
-        self.handle = load_svg(data, len(data), None)
-        if not self.handle:
-            raise ValueError("Invalid Typst SVG")
-
-    def close(self):
-        unref(self.handle)
-
-    def tile(self, width, height, y, background=None):
-        surface = new_surface(0, width, height)
-        if surface_status(surface):
-            destroy_surface(surface)
-            raise ValueError("Invalid raster band dimensions")
-        ctx = context(surface)
-        try:
-            if background:
-                set_rgb(ctx, *(int(background[i : i + 2], 16) / 255 for i in (0, 2, 4)))
-                fill(ctx)
-            translate(ctx, 0, -y)
-            zoom = width / self.bounds.width
-            scale(ctx, zoom, zoom)
-            if not draw(self.handle, ctx, C.byref(self.bounds), None):
-                raise ValueError("Could not rasterize Typst page")
-            import numpy as np
-
-            flush(surface)
-            raw = C.string_at(pixels(surface), width * height * 4)
-            return np.frombuffer(raw, dtype=np.uint32).reshape(height, width)
-        finally:
-            destroy_context(ctx)
-            destroy_surface(surface)
-
-
-def paint(directory, config):
+def paint_batch(task):
+    page, config, start, stop, xml = task
+    directory = page.source.parent
+    root = ET.fromstring(xml) if xml is not None else ET.parse(page.source).getroot()
     width, row_px = config["width"], config["row_px"]
-    dynamic, effects = config["dynamic"], config.get("effects")
-    files = sorted(
-        directory.glob("sheet-*.svg"), key=lambda p: int(p.stem.split("-")[1])
-    )
-    heights, offsets, origins = [], [], []
-    total = 0
-    for page, path in enumerate(files):
-        root = ET.parse(path).getroot()
-        sheet = white = None
-        try:
-            if effects:
-                from paper import paint_paper
+    sheet = white = None
+    try:
+        if config.get("effects"):
+            glyphs = [e for e in root.iter(SVG + "use")
+                      if e.get(HREF, e.get("href", "")).startswith("#g")]
+            for glyph in glyphs:
+                glyph.set("fill", "#000")
+            sheet = Sheet(root)
+            for glyph in glyphs:
+                glyph.set("fill", "#fff")
+            white = Sheet(root)
+        else:
+            sheet = Sheet(root)
 
-                # Black/white glyph renders give the visible glyph coverage even
-                # where an image or a filled shape paints over earlier text.
-                glyphs = [
-                    e
-                    for e in root.iter("{http://www.w3.org/2000/svg}use")
-                    if e.get(
-                        "{http://www.w3.org/1999/xlink}href", e.get("href", "")
-                    ).startswith("#g")
-                ]
-                for e in glyphs:
-                    e.set("fill", "#000")
-                sheet = Sheet(root)
-                for e in glyphs:
-                    e.set("fill", "#fff")
-                white = Sheet(root)
-            else:
-                sheet = Sheet(root)
-            physical = sheet.bounds.height * width / sheet.bounds.width
-            rows = (
-                max(1, math.ceil(physical / row_px - 1e-7))
-                if dynamic
-                else max(1, min(296, int(physical / row_px + 0.5)))
-            )
-            origins.append(
-                dict(
-                    top=total,
-                    rows_per_pt=(
-                        width / sheet.bounds.width / row_px
-                        if dynamic
-                        else rows / sheet.bounds.height
-                    ),
-                )
-            )
-            stride = min(296, config["slice_rows"]) if dynamic else rows
-            # Raster bands are independent of the terminal's transfer size. Even
-            # Cairo antialiasing can round differently when a clip edge moves.
-            # Keep one canonical band plus the current output in memory.
-            from PIL import Image
-            import numpy as np
-
-            band_size = 256
-            pixel_height = rows * row_px if dynamic else max(1, round(physical))
-            band, band_top = None, -1
-            for start in range(0, rows, stride):
-                count = min(rows - start, stride)
-                out = directory / f"page-{len(heights) + 1}.png"
-                y = start * row_px
-                height = count * row_px if dynamic else pixel_height
-                tile = Image.new("RGB", (width, height))
-                cursor = y
-                while cursor < y + height:
-                    origin = cursor // band_size * band_size
-                    if band_top != origin:
-                        band_top = origin
-                        bh = min(pixel_height - origin, band_size)
-                        if effects:
-                            # Immutable pre-composite rasters are reusable across settings edits.
-                            halo = max(
-                                4,
-                                math.ceil(14 * width / (sheet.bounds.width * 96 / 72)),
-                            )
-                            cache = directory / f"mask-{page}-{origin}.npz"
-                            if cache.exists():
-                                with np.load(cache) as data:
-                                    black, light = data["black"], data["white"]
-                            else:
-                                black = sheet.tile(width, bh + 2 * halo, origin - halo)
-                                light = white.tile(width, bh + 2 * halo, origin - halo)
-                                np.savez_compressed(cache, black=black, white=light)
-                            band = paint_paper(
-                                black,
-                                light,
-                                origin - halo,
-                                halo,
-                                config,
-                                page,
-                                width / (sheet.bounds.width * 96 / 72),
-                                sheet.bounds.height * 96 / 72,
-                                directory,
-                            )
-                        else:
-                            raw = sheet.tile(width, bh, origin, config["background"])
-                            band = Image.frombytes(
-                                "RGB",
-                                (width, bh),
-                                raw.tobytes(),
-                                "raw",
-                                "BGRX" if sys.byteorder == "little" else "XRGB",
-                            )
-                    end = min(y + height, band_top + band.height)
-                    tile.paste(
-                        band.crop((0, cursor - band_top, width, end - band_top)),
-                        (0, cursor - y),
-                    )
-                    cursor = end
+        band, band_top = None, -1
+        for row in range(start, stop, page.stride):
+            index = page.first_image + row // page.stride
+            y = row * row_px
+            height = min(page.stride, page.rows - row) * row_px if config["dynamic"] else page.pixel_height
+            tile = Image.new("RGB", (width, height))
+            cursor = y
+            while cursor < y + height:
+                origin = cursor // BAND * BAND
+                if band_top != origin:
+                    bh = min(page.pixel_height - origin, BAND)
+                    band = paint_band(directory, config, page.number, sheet, white, origin, bh)
+                    band_top = origin
+                end = min(y + height, band_top + band.height)
+                tile.paste(band.crop((0, cursor - band_top, width, end - band_top)), (0, cursor - y))
+                cursor = end
+            out = directory / f"page-{index}.png"
+            if white is None:
                 tile.save(out)
-                heights.append(count)
-                offsets.append(total)
-                total += count
-            if not dynamic and page + 1 < len(files):
-                total += 1
-        finally:
-            if sheet:
-                sheet.close()
-            if white:
-                white.close()
-    if not heights:
+            else:
+                save(tile, out)
+    finally:
+        if sheet is not None:
+            sheet.close()
+        if white is not None:
+            white.close()
+
+
+def batches(pages, config, workers):
+    for page in pages:
+        images = math.ceil(page.rows / page.stride)
+        batch_rows = max(1, math.ceil(images / (2 * workers))) * page.stride
+        if not config.get("effects") or images == 1 or workers == 1:
+            yield page, config, 0, page.rows, None
+            continue
+        root = ET.parse(page.source).getroot()
+        bounds = text_bounds(root)
+        scale = config["width"] / page.width_pt
+        # A strip needs the entire canonical bands it touches plus their ink halos.
+        pad = BAND + halo_pixels(config["width"], page.width_pt) + 2
+        for start in range(0, page.rows, batch_rows):
+            stop = min(start + batch_rows, page.rows)
+            top = (start * config["row_px"] - pad) / scale
+            bottom = (stop * config["row_px"] + pad) / scale
+            fragment = ET.Element(root.tag, root.attrib)
+            fragment.extend(node for node, box in zip(root, bounds)
+                            if box is None or (box[0] <= bottom and box[1] >= top))
+            yield page, config, start, stop, ET.tostring(fragment)
+
+
+def paint(directory, config, workers=None):
+    width, row_px, dynamic = config["width"], config["row_px"], config["dynamic"]
+    files = sorted(directory.glob("sheet-*.svg"), key=lambda p: int(p.stem.split("-")[1]))
+    pages, heights, offsets, origins = [], [], [], []
+    total = 0
+    for number, path in enumerate(files):
+        with path.open("rb") as source:
+            _, root = next(ET.iterparse(source, events=("start",)))
+        _, _, width_pt, height_pt = map(float, root.attrib["viewBox"].split())
+        physical = height_pt * width / width_pt
+        rows = max(1, math.ceil(physical / row_px - 1e-7)) if dynamic else max(1, min(296, int(physical / row_px + 0.5)))
+        stride = min(296, config["slice_rows"]) if dynamic else rows
+        pixels = rows * row_px if dynamic else max(1, round(physical))
+        pages.append(Page(path, number, width_pt, height_pt, pixels, rows, stride, len(heights) + 1))
+        origins.append(dict(top=total, rows_per_pt=width / width_pt / row_px if dynamic else rows / height_pt))
+        for row in range(0, rows, stride):
+            count = min(stride, rows - row)
+            heights.append(count)
+            offsets.append(total)
+            total += count
+        if not dynamic and number + 1 < len(files):
+            total += 1
+    if not pages:
         raise ValueError("No sheets produced")
-    return dict(
-        heights=heights,
-        offsets=offsets,
-        origins=origins,
-        total_rows=total,
-        vectors=len(files),
-        bytes=sum(p.stat().st_size for p in directory.iterdir()),
-        pixel_height=heights[0] * row_px if dynamic else round(physical),
-    )
+
+    if workers is None:
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+        # Limit peak working memory on wide or HiDPI previews.
+        halo = max(halo_pixels(width, page.width_pt) for page in pages)
+        tile = max(min(page.stride * row_px, page.pixel_height) for page in pages)
+        estimate = (32 << 20) + width * ((BAND + halo * 2) * 180 + tile * 10)
+        workers = max(1, min(8, cpus, (512 << 20) // estimate))
+    workers = min(workers, len(heights)) if config.get("effects") else 1
+    tasks = batches(pages, config, workers)
+    if workers > 1:
+        # Spawn clean processes on macOS. On Linux the fork server keeps forks
+        # out of the live Cairo/librsvg process.
+        method = "forkserver" if sys.platform.startswith("linux") else "spawn"
+        with multiprocessing.get_context(method).Pool(workers) as pool:
+            for _ in pool.imap_unordered(paint_batch, tasks):
+                pass
+    else:
+        for task in tasks:
+            paint_batch(task)
+    return dict(heights=heights, offsets=offsets, origins=origins, total_rows=total,
+                vectors=len(files), bytes=sum(p.stat().st_size for p in directory.iterdir()),
+                pixel_height=heights[0] * row_px if dynamic else pages[-1].pixel_height)
 
 
 if __name__ == "__main__":
+    # Let Pool.__exit__ terminate children when Neovim cancels the render.
+    def cancelled(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, cancelled)
     try:
         print(json.dumps(paint(Path(sys.argv[1]), json.load(sys.stdin))))
-    except ImportError as error:
-        sys.exit(f"Missing Python rendering dependency: {error.name}")
-    except (OSError, RuntimeError, ValueError) as error:
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
         sys.exit(str(error))

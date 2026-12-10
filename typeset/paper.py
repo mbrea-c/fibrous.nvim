@@ -6,6 +6,7 @@ import json
 import math
 import numpy as np
 from PIL import Image, ImageDraw
+from png import save
 
 
 def sample(seed, kind, slot, field):
@@ -247,7 +248,7 @@ def paint_paper(black, white, y0, halo, config, page, scale, height, directory):
             textured = fibres(
                 stock(x, y, width, material, indices), width, y0, scale, material + 7, 1
             )
-            Image.fromarray(textured.astype("uint8")).save(cache)
+            save(Image.fromarray(textured.astype("uint8")), cache)
         blend(rgb, textured, strength)
     wear(rgb, x, y, width, height, seed, fx, page, config["dynamic"], material)
     alpha = (black >> 24) / 255
@@ -272,7 +273,7 @@ def paint_paper(black, white, y0, halo, config, page, scale, height, directory):
             mix = np.empty((*cover.shape, 4), dtype="uint8")
             mix[:, :, :3] = np.rint(tint).clip(0, 255)
             mix[:, :, 3] = np.rint(255 * cover).clip(0, 255)
-            Image.fromarray(mix).save(cache)
+            save(Image.fromarray(mix), cache)
         cover, tint = mix[:, :, 3].astype(np.float32) / 255, mix[:, :, :3]
         # Opaque artwork occludes ink from its surroundings.
         cover = coverage + (cover - coverage) * np.where(

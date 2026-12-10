@@ -72,6 +72,8 @@
               exec ${pkgs.typst}/bin/typst "$@"
             ''} "$out/bin/fibrous-typeset-typst"
             ln -s ${pkgs.writeShellScript "typeset-painter" ''
+              export FIBROUS_DEFLATE="${pkgs.libdeflate}/lib/libdeflate${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              export OPENBLAS_NUM_THREADS=1
               export FIBROUS_CAIRO="${pkgs.cairo}/lib/libcairo${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export FIBROUS_RSVG="${pkgs.librsvg}/lib/librsvg-2${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export PYTHONDONTWRITEBYTECODE=1
