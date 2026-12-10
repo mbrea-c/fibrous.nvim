@@ -94,6 +94,7 @@ return function(ctx, props)
     tick.set(tick.get() + 1)
   end
   box.handle = handle
+  box.surface_hl = props.surface_hl
   if not box.layout then
     box.update = function(top, height)
       local rect = box.rect
@@ -106,7 +107,7 @@ return function(ctx, props)
       box.handle.prefetch = top >= rect.h or top + height <= 0
       local result = box.handle.item and box.handle.item.result
       local first, last = window(result, top, height)
-      local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+      local normal = render.editor_colors(box.surface_hl)
       local signature = table.concat(
         { near and 1 or 0, rect.w, first, last, image.epoch(), normal.fg or 0, normal.bg or 0 },
         "/"
@@ -145,7 +146,7 @@ return function(ctx, props)
   end, { handle })
   local width = math.max(1, math.min(296, box.width or 1))
   local cell = image.cell_px()
-  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  local normal = render.editor_colors(box.surface_hl)
   ctx.use_effect(function()
     if box.near then
       handle:request({
@@ -154,7 +155,7 @@ return function(ctx, props)
         seed = props.seed or "preview",
         anchors = false,
         prefetch = handle.prefetch,
-        layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}),
+        layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}, props.surface_hl),
       })
     else
       handle:detach()

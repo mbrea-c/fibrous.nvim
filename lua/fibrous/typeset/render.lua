@@ -18,8 +18,17 @@ local function quote_family(family)
   return '"' .. family:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
 end
 
-function M.options(width, cell, paper, style)
+function M.editor_colors(surface_hl)
   local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  if surface_hl then
+    local surface = vim.api.nvim_get_hl(0, { name = surface_hl, link = false, create = false })
+    normal.bg, normal.fg = surface.bg or normal.bg, surface.fg or normal.fg
+  end
+  return normal
+end
+
+function M.options(width, cell, paper, style, surface_hl)
+  local normal = M.editor_colors(surface_hl)
   local light = vim.o.background == "light"
   local print_mode = style.colors == "Print"
   local material = style.colors == "Paper"
@@ -266,7 +275,7 @@ local function launch(opts, done)
       {
         tool("pandoc"),
         "--from",
-        "commonmark_x+sourcepos+tex_math_dollars" .. (opts.allow_raw and "" or "-raw_attribute-raw_html"),
+        "commonmark_x+sourcepos+tex_math_dollars+tex_math_gfm" .. (opts.allow_raw and "" or "-raw_attribute-raw_html"),
         "--to",
         "typst",
         "--template",

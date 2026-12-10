@@ -6,6 +6,91 @@ local function unwrap(node)
   end
 end
 
+-- With sourcepos, CommonMark gives each bracket its own source span. A
+-- backslash-escaped bracket spans two columns and must stay literal.
+local function marker_char(span)
+  if not span or span.t ~= "Span" or span.attributes.wrapper ~= "1" then return end
+  local a, x, b, y = (span.attributes["data-pos"] or ""):match("^(%d+):(%d+)%-(%d+):(%d+)$")
+  if a == b and x and tonumber(y) == tonumber(x) + 1 then
+    return pandoc.utils.stringify(span)
+  end
+end
+
+local function task_start(item)
+  local block = item[1]
+  if block and block.t == "Div" and block.attributes.wrapper == "1" then block = block.content[1] end
+  if not block or (block.t ~= "Plain" and block.t ~= "Para") then return end
+  local content = block.content
+  local state = marker_char(content[2])
+  if marker_char(content[1]) ~= "[" or marker_char(content[3]) ~= "]"
+    or (state ~= " " and state ~= "x" and state ~= "X") then return end
+  local separator = content[4]
+  if separator and not pandoc.utils.stringify(separator):match("^%s+$") then return end
+  for _ = 1, separator and 4 or 3 do content:remove(1) end
+  block.content = content
+  return state ~= " ", block
+end
+
+local function tasks(list)
+  local result, ordinary = pandoc.Blocks({}), {}
+  local function flush()
+    if #ordinary > 0 then
+      result:insert(pandoc.BulletList(ordinary))
+      ordinary = {}
+    end
+  end
+  for _, item in ipairs(list.content) do
+    local checked = task_start(item)
+    if checked == nil then
+      ordinary[#ordinary + 1] = item
+    else
+      flush()
+      result:insert(pandoc.RawBlock("typst", "#docshow-task(" .. tostring(checked) .. ")["))
+      result:extend(item)
+      result:insert(pandoc.RawBlock("typst", "]"))
+    end
+  end
+  flush()
+  return result
+end
+
+local function ordered_tasks(list)
+  for _, item in ipairs(list.content) do
+    local checked, block = task_start(item)
+    if block then
+      block.content:insert(1, pandoc.Space())
+      block.content:insert(1, pandoc.RawInline("typst", "#docshow-box(" .. tostring(checked) .. ")"))
+    end
+  end
+  return list
+end
+
+local function strong_blocks(blocks)
+  for _, p in ipairs(blocks) do
+    if p.t == "Para" or p.t == "Plain" then p.content = { pandoc.Strong(p.content) } end
+  end
+end
+
+local function table_header(tbl)
+  for _, row in ipairs(tbl.head.rows) do
+    for _, cell in ipairs(row.cells) do strong_blocks(cell.contents) end
+  end
+  return tbl
+end
+
+local alerts = { note = true, tip = true, important = true, warning = true, caution = true }
+local function alert(div)
+  local title = div.content[1]
+  if alerts[div.classes[1]] and title and title.t == "Div" and title.classes:includes("title") then
+    strong_blocks(title.content)
+    local blocks = pandoc.Blocks({ pandoc.RawBlock("typst", "#docshow-alert[") })
+    blocks:extend(title.content)
+    for i = 2, #div.content do blocks:insert(div.content[i]) end
+    blocks:insert(pandoc.RawBlock("typst", "]"))
+    return blocks
+  end
+end
+
 function Pandoc(doc)
   local blocks = pandoc.Blocks({})
   for _, block in ipairs(doc.blocks) do
@@ -25,5 +110,13 @@ function Pandoc(doc)
     blocks:insert(block)
   end
   doc.blocks = blocks
-  return doc:walk({ Span = unwrap, Div = unwrap })
+  doc = doc:walk({ BulletList = tasks, OrderedList = ordered_tasks })
+  doc = doc:walk({ Span = unwrap, Div = unwrap })
+  return doc:walk({
+    Table = table_header,
+    Div = alert,
+    CodeBlock = function(block)
+      if block.classes[1] == "math" then return pandoc.Para({ pandoc.Math("DisplayMath", block.text) }) end
+    end,
+  })
 end
