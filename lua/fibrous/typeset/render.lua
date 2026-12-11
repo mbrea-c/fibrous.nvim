@@ -101,6 +101,7 @@ function M.options(width, cell, paper, style, surface_hl, marker_hl)
   end
   return {
     settings = table.concat(rules, "\n"),
+    diagram_theme = dark and "dark" or (material or print_mode) and "neutral" or "default",
     prompt_marker = marker_hl ~= nil,
     aliases = aliases,
     cols = width,
@@ -113,7 +114,7 @@ function M.options(width, cell, paper, style, surface_hl, marker_hl)
   }
 end
 
-local image_cache
+local media_cache
 
 local function launch(opts, done)
   local dir = vim.fn.tempname()
@@ -303,7 +304,7 @@ local function launch(opts, done)
       end
       return paint(vim.deepcopy(opts.reuse.source_anchors or {}))
     end
-    if opts.remote_images and not image_cache then image_cache = vim.fn.tempname() end
+    if not media_cache then media_cache = vim.fn.tempname() end
     local fences = dir .. "/fences.json"
     local links = dir .. "/links.json"
     run(
@@ -361,7 +362,9 @@ local function launch(opts, done)
         end)
       end,
       { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "", FIBROUS_TYPESET_LINKS = links,
-        FIBROUS_TYPESET_IMAGE_CACHE = opts.remote_images and image_cache or "",
+        FIBROUS_TYPESET_IMAGE_CACHE = opts.remote_images and media_cache or "",
+        FIBROUS_TYPESET_DIAGRAM_CACHE = media_cache, FIBROUS_TYPESET_DIAGRAM_THEME = layout.diagram_theme,
+        FIBROUS_TYPESET_MMDR = tool("mmdr"),
         FIBROUS_TYPESET_CURL = opts.remote_images and tool("curl") or "",
         FIBROUS_TYPESET_MARKER = layout.prompt_marker and "1" or "" }
     )

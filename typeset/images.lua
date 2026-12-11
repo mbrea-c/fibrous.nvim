@@ -1,42 +1,23 @@
 -- A Pandoc filter for Markdown images. Typst can read document-local files.
 -- Remote pixels travel in the generated document, so its filesystem root stays
 -- at the source directory for both compilation and anchor queries.
+local cached = ...
 local max_bytes = 8 * 1024 * 1024
 local cache = os.getenv("FIBROUS_TYPESET_IMAGE_CACHE")
 local curl = os.getenv("FIBROUS_TYPESET_CURL") or "curl"
 
 local function download(url, seconds)
   local key = pandoc.utils.sha1(url)
-  -- Sixteen bounded slots per editor. Verify the whole key on a collision.
-  local path = pandoc.path.join({ cache, key:sub(1, 1) })
-  local file = io.open(path, "rb")
-  if file then
-    local stored, expires = file:read("*l", "*l")
-    if stored == key and (tonumber(expires) or 0) > os.time() then
-      local data = file:read("*a")
-      file:close()
-      return data
-    end
-    file:close()
-  end
-  if seconds <= 0 then return "" end
-  local ok, data = pcall(pandoc.pipe, curl, {
-    "--disable", "--globoff", "--silent", "--fail", "--location", "--max-redirs", "4",
-    "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", tostring(seconds),
-    "--max-filesize", tostring(max_bytes), "--url", url,
-  }, "")
-  if not ok or #data > max_bytes then data = "" end
-  -- Keep edits/resizes off the network. Briefly cache errors so offline edits
-  -- are fast, while still letting a later render retry a transient failure.
-  pandoc.system.make_directory(cache, true)
-  pandoc.system.with_temporary_directory(cache, "incoming", function(dir)
-    local incoming = pandoc.path.join({ dir, "image" })
-    local out = assert(io.open(incoming, "wb"))
-    assert(out:write(key, "\n", tostring(os.time() + (data == "" and 30 or 900)), "\n", data))
-    assert(out:close())
-    assert(os.rename(incoming, path))
-  end)
-  return data
+  return cached(cache, "remote-", key, function()
+    if seconds <= 0 then return nil end
+    local ok, data = pcall(pandoc.pipe, curl, {
+      "--disable", "--globoff", "--silent", "--fail", "--location", "--max-redirs", "4",
+      "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", tostring(seconds),
+      "--max-filesize", tostring(max_bytes), "--url", url,
+    }, "")
+    if not ok or #data > max_bytes then data = "" end
+    return data
+  end, 900)
 end
 
 local mime = { png = "image/png", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp", svg = "image/svg+xml" }

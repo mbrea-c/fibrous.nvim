@@ -17,11 +17,31 @@ $endif$
   set block(spacing: 0.30em)
   list(marker: docshow-box(checked), body)
 }
-#let docshow-alert(body) = context block(
-  width: 100%, inset: (left: 0.8em), stroke: (left: 1.4pt + text.fill), body)
+#show quote.where(block: true): it => context block(
+  width: 100%, spacing: 0.50em, inset: (left: 0.85em, y: 0.12em),
+  stroke: (left: 1.15pt + text.fill.transparentize(52%)), {
+    set par(spacing: 0.50em)
+    it.body
+  })
+#let docshow-alert(kind, title, body) = context {
+  let (r, g, b, ..) = rgb(text.fill).components()
+  let dark = 0.299 * r + 0.587 * g + 0.114 * b > 55%
+  let tones = (
+    note: ("205ca8", "86baff"), tip: ("227248", "75d5a0"),
+    important: ("7342a0", "c9a4ff"), warning: ("885b13", "edc371"),
+    caution: ("a53436", "ff9998"),
+  )
+  let accent = rgb(tones.at(kind).at(if dark { 1 } else { 0 }))
+  block(width: 100%, inset: (left: 0.85em, y: 0.14em), stroke: (left: 1.6pt + accent), {
+    set par(spacing: 0.32em)
+    text(fill: accent, weight: "bold", title)
+    parbreak()
+    body
+  })
+}
 #show: doc => context {
   let rule = text.fill.transparentize(68%)
-  set table(inset: (x: 0.55em, y: 0.32em), stroke: (rest: none, bottom: 0.45pt + rule))
+  set table(inset: (x: 0.55em, y: 0.32em), stroke: 0.45pt + rule)
   set table.hline(stroke: 0.85pt + text.fill.transparentize(25%))
   show table: it => align(center, it)
   doc

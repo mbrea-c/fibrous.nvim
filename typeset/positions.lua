@@ -78,13 +78,38 @@ local function table_header(tbl)
   return tbl
 end
 
-local alerts = { note = true, tip = true, important = true, warning = true, caution = true }
+local alerts = { note = "Note", tip = "Tip", important = "Important", warning = "Warning", caution = "Caution" }
+
+-- Pandoc recognises the marker on its own line. Fold the same-line spelling
+-- into that AST while source spans can still distinguish escaped brackets.
+local function inline_alert(quote)
+  local first = quote.content[1]
+  if first and first.t == "Div" and first.attributes.wrapper == "1" then first = first.content[1] end
+  if not first or first.t ~= "Para" then return end
+  local words = first.content
+  local space = words[5]
+  if not space or space.t ~= "Span" or space.attributes.wrapper ~= "1"
+    or #space.content ~= 1 or space.content[1].t ~= "Space" then return end
+  if marker_char(words[1]) ~= "[" or marker_char(words[2]) ~= "!"
+    or marker_char(words[4]) ~= "]" then return end
+  local name = words[3]
+  if not name or name.t ~= "Span" or #name.content ~= 1 or name.content[1].t ~= "Str" then return end
+  local kind = name.content[1].text:lower()
+  if not alerts[kind] then return end
+  for _ = 1, 5 do words:remove(1) end
+  first.content = words
+  local title = pandoc.Div({ pandoc.Para({ pandoc.Str(alerts[kind]) }) }, pandoc.Attr("", { "title" }))
+  quote.content:insert(1, title)
+  return pandoc.Div(quote.content, pandoc.Attr("", { kind }))
+end
+
 local function alert(div)
   local title = div.content[1]
   if alerts[div.classes[1]] and title and title.t == "Div" and title.classes:includes("title") then
-    strong_blocks(title.content)
-    local blocks = pandoc.Blocks({ pandoc.RawBlock("typst", "#docshow-alert[") })
+    local kind = div.classes[1]
+    local blocks = pandoc.Blocks({ pandoc.RawBlock("typst", '#docshow-alert("' .. kind .. '")[') })
     blocks:extend(title.content)
+    blocks:insert(pandoc.RawBlock("typst", "]["))
     for i = 2, #div.content do blocks:insert(div.content[i]) end
     blocks:insert(pandoc.RawBlock("typst", "]"))
     return blocks
@@ -112,12 +137,15 @@ function Pandoc(doc)
     blocks:insert(block)
   end
   doc.blocks = blocks
-  doc = doc:walk({ BulletList = tasks, OrderedList = ordered_tasks })
+  doc = doc:walk({ BulletList = tasks, OrderedList = ordered_tasks, BlockQuote = inline_alert })
   doc = doc:walk({ Span = unwrap, Div = unwrap })
   local sidecar = os.getenv("FIBROUS_TYPESET_FENCES")
   local fences = {}
   local links = os.getenv("FIBROUS_TYPESET_LINKS")
-  local resolve_image, image_definitions = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE), "images.lua" }))
+  local function asset(name) return pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE), name }) end
+  local cached = dofile(asset("media_cache.lua"))
+  local resolve_image, definitions = assert(loadfile(asset("images.lua")))(cached)
+  local render_diagram
   doc = doc:walk({
     Image = resolve_image,
     Link = function(link)
@@ -132,6 +160,11 @@ function Pandoc(doc)
     Div = alert,
     CodeBlock = function(block)
       if block.classes[1] == "math" then return pandoc.Para({ pandoc.Math("DisplayMath", block.text) }) end
+      if block.classes[1] == "mermaid" then
+        render_diagram = render_diagram or dofile(asset("mermaid.lua"))
+        local diagram = render_diagram(block, definitions, cached)
+        if diagram then return diagram end
+      end
       if sidecar and sidecar ~= "" then
         fences[#fences + 1] = { language = block.classes[1] or "", text = block.text }
         return pandoc.RawBlock("typst", ("#fibrous-fences.at(%d)"):format(#fences - 1))
@@ -165,8 +198,8 @@ function Pandoc(doc)
       end
     end
   end
-  if #image_definitions > 0 then
-    doc.blocks:insert(1, pandoc.RawBlock("typst", table.concat(image_definitions, "\n")))
+  if #definitions > 0 then
+    doc.blocks:insert(1, pandoc.RawBlock("typst", table.concat(definitions, "\n")))
   end
   return doc
 end

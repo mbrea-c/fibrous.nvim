@@ -39,6 +39,20 @@
               runHook postInstall
             '';
           };
+          mermaid = pkgs.rustPlatform.buildRustPackage rec {
+            pname = "mermaid-rs-renderer";
+            version = "0.3.1";
+            src = pkgs.fetchurl {
+              name = "${pname}-${version}.tar.gz";
+              url = "https://static.crates.io/crates/${pname}/${pname}-${version}.crate";
+              hash = "sha256-bLW0aSIs5rmJbt8Klpz2hGT1oCjvOU/WZD8AvZQ98Rc=";
+            };
+            cargoHash = "sha256-L++Z5Zjv5tJANvdL/sbm9V+OZjYP/6IjrhYfjQ8/Vf4=";
+            buildNoDefaultFeatures = true;
+            buildFeatures = [ "cli" ];
+            # The typeset check exercises the installed SVG-only CLI with Typst.
+            doCheck = false;
+          };
           paperKernels = pkgs.runCommand "fibrous-paper-kernels" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
             mkdir -p "$out/lib"
             rustc -O --crate-type cdylib ${self}/typeset/ink.rs -o "$out/lib/ink${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
@@ -70,6 +84,7 @@
           # Optional runtimepath entry. Ordinary Fibrous UIs need no render tools.
           typeset-tools = pkgs.runCommand "fibrous-typeset-tools" {} ''
             mkdir -p "$out/bin"
+            ln -s ${mermaid}/bin/mmdr "$out/bin/fibrous-typeset-mmdr"
             ln -s ${pkgs.pandoc}/bin/pandoc "$out/bin/fibrous-typeset-pandoc"
             ln -s ${pkgs.curl}/bin/curl "$out/bin/fibrous-typeset-curl"
             ln -s ${pkgs.writeShellScript "typeset-typst" ''
@@ -242,6 +257,7 @@
         typeset = pkgs.runCommandLocal "fibrous-typeset-paper" { nativeBuildInputs = [pkgs.typst pkgs.pandoc pkgs.curl]; } ''
           export HOME="$TMPDIR"
           painter=${self.packages.${pkgs.stdenv.hostPlatform.system}.typeset-tools}/bin/fibrous-typeset-python3
+          export FIBROUS_TYPESET_MMDR="$(dirname "$painter")/fibrous-typeset-mmdr"
           "$painter" ${self}/tests/typeset_parity.py
           "$painter" ${self}/tests/typeset_paper.py
           "$painter" ${self}/tests/typeset_markdown.py

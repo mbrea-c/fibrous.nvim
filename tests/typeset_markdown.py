@@ -23,6 +23,22 @@ markdown = r"""- [x] **done**
 
 ---
 
+> Ordinary **quote**.
+>
+> > Nested quotation.
+
+> [!NOTE] Same-line **note**.
+
+> [!IMPORTANT]
+> Keep this detail.
+
+> [!WARNING]  Watch out.
+
+> [!CAUTION]
+> Take care.
+
+> \[!NOTE] Escaped marker.
+
 > [!TIP]
 > Keep this ~~handy~~ note.[^sample]
 
@@ -40,7 +56,10 @@ assert doc.count("#docshow-task(true)[") == 2 and doc.count("#docshow-task(false
 assert "#docshow-box(true)" in doc and "numbered" in doc
 assert r"\[x\] escaped" in doc and '`[x]`' in doc
 assert all(token in doc for token in ("table.header([#strong[Name]", "#strong[Count]", "right,")), doc
-assert "#docshow-alert[" in doc and "#footnote[" in doc and "#strike[" in doc
+for kind in ("note", "tip", "important", "warning", "caution"):
+    assert doc.count(f'#docshow-alert("{kind}")[') == 1, kind
+assert "#strong[note]" in doc and "#footnote[" in doc and "#strike[" in doc
+assert doc.count("#quote(block: true)") == 3, "ordinary, nested and escaped-marker quotes"
 assert "```math" not in doc
 with tempfile.TemporaryDirectory() as tmp:
     # Read fenced code from the parsed document. A nested fence keeps its
@@ -69,9 +88,29 @@ with tempfile.TemporaryDirectory() as tmp:
                    input=styles + linked, text=True, check=True)
     painted = Path(tmp, "linked.svg").read_text()
     assert 'stroke="#205ca8"' in painted and 'fill="#993311"' not in painted
+    diagram = "```mermaid\nflowchart LR\nA[Open preview] --> B{Ready?}\nB -->|Yes| C[Render]\n```\n"
+    sequence = "```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```\n"
+    cache = Path(tmp, "diagrams")
+    env = {**os.environ, "FIBROUS_TYPESET_DIAGRAM_CACHE": str(cache)}
+    diagrams = subprocess.check_output(cmd, input=diagram * 2 + sequence, env=env, text=True)
+    assert diagrams.count("#let fibrous-diagram-") == 2 and "flowchart LR" not in diagrams
+    subprocess.run(["typst", "compile", "-", f"{tmp}/diagrams.svg"], input=diagrams, text=True, check=True)
+    assert len(list(ET.parse(f"{tmp}/diagrams.svg").iter("{http://www.w3.org/2000/svg}image"))) >= 3
+    # Prove a second Pandoc process uses the disk cache even without a renderer.
+    missing = {**env, "FIBROUS_TYPESET_MMDR": str(Path(tmp, "missing"))}
+    assert diagrams == subprocess.check_output(cmd, input=diagram * 2 + sequence, env=missing, text=True)
+    uncached = subprocess.check_output(cmd, input=diagram.replace("Ready?", "Edited?"), env=missing, text=True)
+    assert "flowchart LR" in uncached
     for fill in ("111111", "eeeeee"):
         source = f'#set text(fill: rgb("#{fill}"))\n' + doc
         subprocess.run(["typst", "compile", "-", f"{tmp}/page-{{p}}.svg"], input=source, text=True, check=True)
+        paths = ET.parse(f"{tmp}/page-1.svg")
+        rails = [p.get("fill") for p in paths.iter("{http://www.w3.org/2000/svg}path")]
+        titles = {p.get("fill") for p in paths.iter("{http://www.w3.org/2000/svg}use")}
+        accents = ({"#205ca8", "#227248", "#7342a0", "#885b13", "#a53436"} if fill == "111111"
+                   else {"#86baff", "#75d5a0", "#c9a4ff", "#edc371", "#ff9998"})
+        assert accents <= set(rails) & titles, "alert titles and rails need five distinct inks"
+        assert rails.count("#" + fill + "7a") >= 3, "missing plain or nested quote rail"
         # Isolate Markdown rules from math glyphs and footnote decorations.
         rules = subprocess.check_output(cmd, input="| A | B |\n|---|---|\n| x | y |\n\n---", text=True)
         rule_page = f'#set page(width: 200pt, height: 100pt, margin: 0pt)\n#set text(fill: rgb("#{fill}"))\n' + rules
@@ -80,6 +119,7 @@ with tempfile.TemporaryDirectory() as tmp:
         pens = [p.get("stroke") for p in svg.iter() if p.get("stroke")]
         assert pens and all(p.startswith("#" + fill) for p in pens), pens
         parents = {node: parent for parent in svg.iter() for node in parent}
+        vertical = set()
         for line in (p for p in svg.iter() if p.get("stroke")):
             x = 0
             node = line
@@ -88,8 +128,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 if translation:
                     x += float(translation[1])
                 node = parents.get(node)
+            if re.search(r"v [-.\d]+", line.get("d")):
+                vertical.add(round(x, 1))
+                continue
             width = float(re.search(r"h ([-.\d]+)", line.get("d"))[1])
             assert abs(x + width / 2 - 100) < 0.5, "off-centre rule in 200pt column"
+        assert len(vertical) == 3, ("table needs left, inner and right rules", vertical)
         marks = json.loads(subprocess.check_output(
             ["typst", "query", "-", "<docshow-anchor>", "--field", "value"], input=source, text=True))
         assert any(m["line"] == 1 for m in marks) and len(marks) >= 4, marks
