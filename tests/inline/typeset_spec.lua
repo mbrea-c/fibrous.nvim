@@ -21,6 +21,41 @@ describe("typeset Markdown", function()
     assert.equal(120, paper.settings({ printer_dpi = 120 }).printer_dpi)
     assert.has_error(function() paper.settings({ printer_dpi = 0 }) end)
   end)
+  it("repaints a retained layout through Inkgrain and supplies its previous result", function()
+    local render = require("fibrous.typeset.render")
+    local previous = vim.fn.tempname()
+    assert(vim.fn.mkdir(previous) == 1)
+    vim.fn.writefile({ "<svg/>" }, previous .. "/sheet-1.svg")
+    local saved = vim.system
+    local argv, request, result, render_error
+    vim.system = function(command, options, callback)
+      argv, request = command, vim.json.decode(options.stdin)
+      callback({ code = 0, stdout = vim.json.encode({
+        heights = { 1 }, offsets = { 0 }, origins = {}, total_rows = 1, pixel_height = 32, vectors = 1,
+      }) })
+      return {}
+    end
+    local ok, err = pcall(function()
+      render.start({
+        cwd = vim.fn.getcwd(),
+        layout = render.options(40, { w = 8, h = 16 }, "Dynamic", { colors = "Paper" }),
+        reuse = { dir = previous, vectors = 1 },
+      }, function(repaint, failure)
+        result, render_error = repaint, failure
+      end)
+      assert(vim.wait(1000, function() return result or render_error end))
+      assert(result, render_error)
+      assert.equal("inkgrain", vim.fs.basename(argv[1]):gsub("^fibrous%-typeset%-", ""))
+      assert.equal("paint", argv[2])
+      assert.equal(result.dir, argv[3])
+      assert.equal(previous, request.previous)
+      assert.equal(240, request.effects.printer_dpi)
+    end)
+    vim.system = saved
+    if result then vim.fn.delete(result.dir, "rf") end
+    vim.fn.delete(previous, "rf")
+    assert(ok, err)
+  end)
   it("uses the Markdown inline code foreground in Editor and distinct ink on paper", function()
     local render = require("fibrous.typeset.render")
     local name = "@markup.raw.markdown_inline"

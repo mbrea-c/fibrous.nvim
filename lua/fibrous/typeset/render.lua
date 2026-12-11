@@ -210,10 +210,10 @@ local function launch(opts, done)
       background = layout.background,
       effects = layout.effects,
       seed = opts.seed or opts.cwd,
-      previous = opts.previous,
+      previous = opts.reuse and opts.reuse.dir or opts.previous,
       slice_rows = layout.slice_rows or 32,
     }
-    run({ tool("python3"), assets .. "/paint.py", dir }, vim.json.encode(config), function(output)
+    run({ tool("inkgrain"), "paint", dir }, vim.json.encode(config), function(output)
       local manifest = vim.json.decode(output)
       local regions = {}
       for _, box in ipairs(manifest.links or {}) do
@@ -292,14 +292,8 @@ local function launch(opts, done)
     assert(vim.fn.mkdir(dir, "p", 448) == 1, "Could not create preview directory")
     if vector and opts.reuse and opts.reuse.vectors then
       -- Immutable layouts can be repainted while the previous result remains on screen.
-      local dpi = layout.effects and layout.effects.printer_dpi or require("fibrous.typeset.paper").default_dpi
       for name in vim.fs.dir(opts.reuse.dir) do
-        if
-          name:match("^sheet%-%d+%.svg$")
-          or name:match("^doses%-" .. dpi .. "%-%d+%-%d+%.band$")
-          or name:match("^stock%-%d+%-%d+%.band$")
-          or name:match("^wick%-" .. dpi .. "%-%d+%-%d+%.band$")
-        then
+        if name:match("^sheet%-%d+%.svg$") then
           assert(vim.uv.fs_link(opts.reuse.dir .. "/" .. name, dir .. "/" .. name))
         end
       end

@@ -2,9 +2,11 @@
   description = "fibrous — a React-like reactive UI framework for Neovim";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.inkgrain.url = "github:mbrea-c/inkgrain";
+  inputs.inkgrain.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, inkgrain }:
     let
       systems = [
         "x86_64-linux"
@@ -53,10 +55,6 @@
             # The typeset check exercises the installed SVG-only CLI with Typst.
             doCheck = false;
           };
-          paperKernels = pkgs.runCommand "fibrous-paper-kernels" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
-            mkdir -p "$out/lib"
-            rustc -O --crate-type cdylib ${self}/typeset/ink.rs -o "$out/lib/ink${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
-          '';
           mkFibrous = pkgs.lib.makeOverridable (
             { withRustMarkdown ? false }:
             pkgs.vimUtils.buildVimPlugin {
@@ -91,15 +89,7 @@
               export TYPST_FONT_PATHS="''${TYPST_FONT_PATHS:+$TYPST_FONT_PATHS:}${pkgs.dejavu_fonts}/share/fonts"
               exec ${pkgs.typst}/bin/typst "$@"
             ''} "$out/bin/fibrous-typeset-typst"
-            ln -s ${pkgs.writeShellScript "typeset-painter" ''
-              export FIBROUS_PAPER_KERNELS="${paperKernels}/lib/ink${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
-              export FIBROUS_DEFLATE="${pkgs.libdeflate}/lib/libdeflate${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
-              export OPENBLAS_NUM_THREADS=1
-              export FIBROUS_CAIRO="${pkgs.cairo}/lib/libcairo${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
-              export FIBROUS_RSVG="${pkgs.librsvg}/lib/librsvg-2${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
-              export PYTHONDONTWRITEBYTECODE=1
-              exec ${pkgs.python3.withPackages (ps: [ps.pillow ps.numpy ps.zstandard])}/bin/python3 "$@"
-            ''} "$out/bin/fibrous-typeset-python3"
+            ln -s ${inkgrain.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/inkgrain "$out/bin/fibrous-typeset-inkgrain"
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               ln -s ${pkgs.fontconfig}/bin/fc-match "$out/bin/fibrous-typeset-fc-match"
             ''}
@@ -254,14 +244,16 @@
       # `nix flake check` runs the full test suite in the build sandbox, in a
       # fully isolated headless Neovim (no user config, no plugins).
       checks = forAllSystems (pkgs: {
-        typeset = pkgs.runCommandLocal "fibrous-typeset-paper" { nativeBuildInputs = [pkgs.typst pkgs.pandoc pkgs.curl]; } ''
+        typeset = pkgs.runCommandLocal "fibrous-typeset-paper" {
+          nativeBuildInputs = [ pkgs.typst pkgs.pandoc pkgs.curl (pkgs.python3.withPackages (ps: [ ps.pillow ps.numpy ])) ];
+        } ''
           export HOME="$TMPDIR"
-          painter=${self.packages.${pkgs.stdenv.hostPlatform.system}.typeset-tools}/bin/fibrous-typeset-python3
-          export FIBROUS_TYPESET_MMDR="$(dirname "$painter")/fibrous-typeset-mmdr"
-          "$painter" ${self}/tests/typeset_parity.py
-          "$painter" ${self}/tests/typeset_paper.py
-          "$painter" ${self}/tests/typeset_markdown.py
-          "$painter" ${self}/tests/typeset_images.py
+          tools=${self.packages.${pkgs.stdenv.hostPlatform.system}.typeset-tools}/bin
+          export FIBROUS_TYPESET_INKGRAIN="$tools/fibrous-typeset-inkgrain"
+          export FIBROUS_TYPESET_MMDR="$tools/fibrous-typeset-mmdr"
+          python3 ${self}/tests/typeset_paper.py
+          python3 ${self}/tests/typeset_markdown.py
+          python3 ${self}/tests/typeset_images.py
           touch "$out"
         '';
         package = pkgs.runCommandLocal "fibrous-package" { nativeBuildInputs = [ pkgs.neovim ]; } ''

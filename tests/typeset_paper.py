@@ -1,23 +1,28 @@
 """Check actual Typst text, artwork, stable marks, and pixel-exact Dynamic joins."""
 
+import hashlib
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
-from unittest.mock import patch
-import sys
+
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "typeset"))
-from paint import paint
-from svg import link_boxes
-import xml.etree.ElementTree as ET
-from paper import sample, ranked
-import native_ink
 
-assert round(sample("sample", "coffee", 0, "x"), 6) == 0.005206
-assert round(sample("sample", "crease", 0, "y"), 6) == 0.616308
-assert set(ranked("sample", "coffee", 0)[:2]) <= set(ranked("sample", "coffee", 0)[:6])
+def paint(directory, config, workers=None):
+    binary = os.environ.get("FIBROUS_TYPESET_INKGRAIN", "inkgrain")
+    command = [binary, "paint", directory]
+    if workers is not None:
+        command += ["--workers", str(workers)]
+    return json.loads(subprocess.check_output(command, input=json.dumps(config).encode()))
+
+
+def sample(seed, kind, slot, field):
+    key = json.dumps(["docshow-paper-v2", seed, kind, slot, field],
+                     ensure_ascii=False, separators=(",", ":")).encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:4], "big") / 2**32
 
 
 def printed_marks(root):
@@ -125,12 +130,16 @@ def printed_marks(root):
 
 
 def main():
-    svg = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
-                        '<g transform="translate(12 3)"><a href="fibrous-link:2" transform="translate(4 7)">'
-                        '<rect width="18" height="9"/></a></g></svg>')
-    assert list(link_boxes(svg)) == [(2, 16, 10, 18, 9)]
     with tempfile.TemporaryDirectory() as temp:
         cwd = Path(temp)
+        linked = cwd / "link"
+        linked.mkdir()
+        (linked / "sheet-1.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
+            '<g transform="translate(12 3)"><a href="fibrous-link:2" transform="translate(4 7)">'
+            '<rect width="18" height="9"/></a></g></svg>')
+        manifest = paint(linked, dict(dynamic=True, width=120, cols=120, row_px=1, has_links=True))
+        assert manifest["links"] == [dict(target=2, page=1, x=16, y=10, w=18, h=9)]
         printed_marks(cwd)
         Image.new("RGB", (100, 48), "#1373af").save(cwd / "art.png")
         source = (
@@ -176,22 +185,22 @@ def main():
             )
 
         whole, slices = render(296, 1), render(7, 3)
-        with patch("paint.BAND", 193):
-            shifted = render(294, 1)
-        assert np.abs(whole.astype(int) - shifted.astype(int)).max() <= 1, "ink changed at band boundaries"
-        # Changing material settings reuses the exact pigment bands, even
-        # when Dynamic splits one long page between worker processes.
-        with patch("paint.text_bounds", side_effect=AssertionError("remeasured cached glyphs")):
-            paint(cwd / "7", dict(cfg, slice_rows=7), workers=3)
-        if native_ink.library:
-            library = native_ink.library
-            try:
-                native_ink.library = None
-                reference = render(295, 1)
-            finally:
-                native_ink.library = library
-            difference = np.abs(whole.astype(int) - reference.astype(int))
-            assert difference.max() <= 1, ("native material differs", difference.max())
+        # A style-only repaint can share the print-head samples while changing
+        # the material. It must match a fresh render of the same settings.
+        repaint = cwd / "repaint"
+        repaint.mkdir()
+        (repaint / "sheet-1.svg").write_bytes((cwd / "sheet-1.svg").read_bytes())
+        variant = dict(cfg["effects"], grain=dict(on=True, amount=45))
+        warmed = paint(repaint, dict(cfg, slice_rows=294, effects=variant, previous=str(cwd / "296")), workers=3)
+        assert (repaint / "page-1.png").is_file() and warmed["total_rows"] == whole.shape[0] // 16
+        for band in repaint.glob("inkgrain-doses-*.band"):
+            assert band.samefile(cwd / "296" / band.name)
+        assert list(repaint.glob("inkgrain-doses-*.band"))
+        fresh = cwd / "fresh"
+        fresh.mkdir()
+        (fresh / "sheet-1.svg").write_bytes((cwd / "sheet-1.svg").read_bytes())
+        paint(fresh, dict(cfg, slice_rows=294, effects=variant), workers=1)
+        assert (fresh / "page-1.png").read_bytes() == (repaint / "page-1.png").read_bytes()
         red, green, blue = whole.astype(int).transpose(2, 0, 1)
         # Image and label have distinct blue inks. Both retain their hue and
         # show material variation even inside formerly flat, opaque colours.
