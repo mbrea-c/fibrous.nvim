@@ -5,8 +5,8 @@ import hashlib
 import json
 import math
 import numpy as np
-from PIL import Image, ImageDraw
-from png import save
+from PIL import Image, ImageDraw, ImageFilter
+import bands
 import native_ink
 
 
@@ -27,14 +27,14 @@ def ranked(seed, kind, group):
     )
 
 
-def random_at(seed, index):
+def random_at(seed, index, dtype=np.float64):
     with np.errstate(over="ignore"):
-        a = np.uint32(seed) + (index.astype(np.uint32) + np.uint32(1)) * np.uint32(
+        a = np.uint32(seed) + (index.astype(np.uint32, copy=False) + np.uint32(1)) * np.uint32(
             0x6D2B79F5
         )
         v = (a ^ (a >> 15)) * (a | 1)
         v ^= v + (v ^ (v >> 7)) * (v | 61)
-        return (v ^ (v >> 14)) / 4294967296.0
+        return (v ^ (v >> 14)).astype(dtype) * (1 / 4294967296.0)
 
 
 def noise(x, y, sx, sy, width, seed):
@@ -62,7 +62,7 @@ def stock(x, y, width, seed, pixel_index):
     relief = noise(x, y, 0.85, 1.24, width, seed + 5) - noise(
         x + 0.58, y + 0.58, 0.85, 1.24, width, seed + 5
     )
-    jitter = random_at(seed + 7, pixel_index)
+    jitter = random_at(seed + 7, pixel_index, x.dtype)
     value = (
         11 * noise(x, y, 35, 45, width, seed + 1)
         + 9 * pulp
@@ -77,7 +77,7 @@ def stock(x, y, width, seed, pixel_index):
     return pixels
 
 
-def stain(u, v, radius, phase, pulp, grain):
+def stain(u, v, radius, phase, pulp, grain, wet_ink=False):
     theta = np.arctan2(v, u)
     r = radius * (
         1
@@ -98,11 +98,15 @@ def stain(u, v, radius, phase, pulp, grain):
     tide = np.exp(-((d / band) ** 2)) * (0.72 + 0.25 * grain) + 0.45 * np.exp(
         -(((d + band * 0.9) / (0.75 + 0.34 * pulp)) ** 2)
     )
-    wet = 0.105 * np.clip(-d / 5, 0, 1) * (0.76 + 0.45 * pulp)
+    inside = np.clip(-d / 5, 0, 1)
+    wet = 0.105 * inside * (0.76 + 0.45 * pulp)
     density = (
         broken * tide + wet + 0.14 * broken * np.exp(-(((d + band * 2.5) / 1.2) ** 2))
     )
-    return np.clip(132 * density, 0, 135)
+    tint = np.clip(132 * density, 0, 135)
+    # The middle of a dried stain can be pale even though it was fully wet.
+    water = np.maximum(inside * (0.50 + 0.13 * pulp), tint / 135) if wet_ink else None
+    return tint, water
 
 
 def fold(d, pressure, pulp, grain):
@@ -200,7 +204,7 @@ def fibre_layers(base, shape, width, y0, scale, seed, need_paths):
 
 
 def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_ink):
-    moisture = None
+    wet_patches = []
     span = 1024 if dynamic else height
     for kind in ("coffee", "crease"):
         effect = effects[kind]
@@ -244,15 +248,15 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_i
             u, v = px * cosa + py * sina, py * cosa - px * sina
             strength = effect["amount"] / 100
             if kind == "coffee":
-                density = stain(
-                    u, 1.2 * v, radius, a, pulp, grain
+                density, water = stain(
+                    u, 1.2 * v, radius, a, pulp, grain, wet_ink
                 )
                 blend(patch, [145, 94, 48], strength * density / 255)
-                if wet_ink:
-                    if moisture is None:
-                        moisture = np.zeros(rgb.shape[:2], dtype=np.float32)
-                    region = moisture[top:bottom, left:right]
-                    np.maximum(region, strength * density / 135, out=region)
+                if water is not None:
+                    water = np.maximum(strength * water - 0.025, 0)
+                    if water.any():
+                        wet_patches.append((top, bottom, left, right, center_x, center_y,
+                                            radius, strength, cosa, sina, water))
             else:
                 taper = np.clip((half - np.abs(u)) / max(1, half * 0.32), 0, 1)
                 taper = taper * taper * (3 - 2 * taper)
@@ -266,7 +270,50 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_i
                 ridge *= (0.48 + 0.52 * abs(incidence)) * strength
                 blend(patch, [255, 253, 238], np.clip(ridge * 236 / 255, 0, 1))
                 blend(patch, [87, 73, 54], np.clip(-ridge * 115 / 255, 0, 1))
-    return moisture
+    return wet_patches
+
+
+def smear(result, stock_rgb, pickup, spread, patch, bleed, halo, y0, scale):
+    """Carry a film of ink towards the coffee rim, leaving a lighter trailing edge."""
+    top, bottom, left, right, cx, cy, radius, strength, cosa, sina, water = patch
+    rows, cols = slice(top, bottom), slice(left, right)
+    # Read into the neighbouring band's halo, but only write this band's core.
+    pad = math.ceil(10 * scale) + 2
+    sx, sy = max(0, left - pad), max(0, top + halo - pad)
+    source = spread[sy:bottom + halo + pad, sx:right + pad]
+    if not source.any():
+        return
+    if pickup is not None:
+        contact = pickup[sy:bottom + halo + pad, sx:right + pad]
+        source = np.rint(source * contact[..., None]).astype(np.uint8)
+    image = Image.fromarray(source)
+    x, y = left, top + halo
+    cx, cy = cx * scale, cy * scale - y0
+    size = (right - left, bottom - top)
+    travel = math.sqrt(strength * bleed)
+    distance = min(0.5, 5.8 * travel / radius)
+    drift = 3.5 * travel * scale
+
+    def sample_flow(fraction):
+        # An outward radial flow has a simple inverse affine map. Integrate
+        # along its short path so a displaced stroke leaves a soft trail.
+        f = distance * fraction
+        affine = (1 - f, 0, x - sx + (cx - x) * f - fraction * drift * cosa,
+                  0, 1 - f, y - sy + (cy - y) * f - fraction * drift * sina)
+        return image.transform(size, Image.Transform.AFFINE, affine, Image.Resampling.BILINEAR)
+
+    carried = np.asarray(Image.blend(sample_flow(0.45), sample_flow(1), 0.72), dtype=np.float32)
+    wet_print = stock_rgb[rows, cols] * (1 - carried / 255)
+    mobility = np.minimum(0.90, 2.35 * np.sqrt(bleed * water))
+    region = result[rows, cols]
+    region[:] = np.rint(region + (wet_print - region) * mobility[..., None]).clip(0, 255)
+
+
+@lru_cache(8)
+def ink_transfer(grain):
+    green = np.arange(256, dtype=np.float32)
+    relief = np.clip((green[:, None] - 232) / 22 + (green[None, :] - 229) / 19, 0, 1)
+    return 1 - (0.86 * grain * (2 - grain)) * relief * relief * (3 - 2 * relief)
 
 
 def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
@@ -279,8 +326,9 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
     core = slice(halo, -halo)
     grain = fx["grain"]["amount"] / 100 if fx["grain"]["on"] else 0
     bleed = fx["bleed"]["amount"] / 100 if fx["bleed"]["on"] else 0
-    stock_cache = directory / f"surface-{page}-{y0+halo}.png"
-    ink_cache = directory / f"spread-{page}-{y0+halo}.png"
+    stock_cache = directory / f"stock-{page}-{y0+halo}.band"
+    dpi = fx.get("printer_dpi", 120)
+    ink_cache = directory / f"wick-{dpi}-{page}-{y0+halo}.band"
     need_stock = grain and not stock_cache.exists()
     printed = bool(pigment.any())
     need_paths = bleed and printed and not ink_cache.exists()
@@ -288,34 +336,46 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
     if need_stock or need_paths:
         base = None
         if need_stock:
-            indices = np.arange(w) + np.arange(y0, y0 + h)[:, None] * w
+            rows = np.arange(y0, y0 + h).astype(np.uint32)
+            indices = np.arange(w, dtype=np.uint32) + rows[:, None] * np.uint32(w)
             base = stock(x, y, width, material, indices)
+            del indices
         textured, paths = fibre_layers(base, (h, w), width, y0, scale, material + 7, need_paths)
-        if textured is not None:
-            # The bleed kernel needs a halo. The stock and wear at each pixel
-            # depend only on page coordinates, so cache just the displayed rows.
-            textured = textured.crop((0, halo, w, h - halo))
-            save(textured, stock_cache)
+        del base
     pickup = None
     if grain:
-        if textured is None:
-            with Image.open(stock_cache) as im:
-                textured = np.asarray(im)
-        textured = np.asarray(textured)
-        rgb = textured.astype(np.float32)
+        rows = h - 2 * halo
+        if textured is not None:
+            textured = np.asarray(textured)
+            green = np.ascontiguousarray(textured[..., 1])
+            colour = textured[core]
+            # Adjacent colour channels on the stock are strongly correlated.
+            # The halo only needs relief, so store its green channel alone.
+            planes = np.vstack((green, colour[..., 0] - green[core], colour[..., 2] - green[core]))
+            bands.save(stock_cache, planes)
+        else:
+            planes = bands.load(stock_cache)
+            green = planes[:h]
+            colour = np.empty((rows, w, 3), dtype=np.uint8)
+            colour[..., 1] = green[core]
+            colour[..., 0] = planes[h:h + rows] + green[core]
+            colour[..., 2] = planes[h + rows:] + green[core]
+        rgb = colour.astype(np.float32)
         if grain != 1:
             base_colour = np.array([242, 235, 220], dtype=np.float32)
             rgb -= base_colour
             rgb *= grain
             rgb += base_colour
         if printed:
-            # Crests of the same visible fibres receive slightly less ink.
-            relief = np.clip((textured[:, :, 1].astype(np.float32) - 221) / 34, 0, 1)
-            pickup = 1 - (0.19 * grain) * relief * relief
+            # Local crests and broader ridges share the visible stock relief.
+            # Use the halo as well: wet coffee carries ink that actually made
+            # contact with the sheet, including ink from an adjacent band.
+            broad = np.asarray(Image.fromarray(green).filter(ImageFilter.BoxBlur(2.0 * scale)))
+            pickup = ink_transfer(grain)[green, broad]
     else:
         rgb = np.empty((h - 2 * halo, w, 3), dtype=np.float32)
         rgb[:] = [242, 235, 220]
-    moisture = wear(rgb, x, y[core], width, height, seed, fx, page, config["dynamic"], material,
+    wet_patches = wear(rgb, x, y[core], width, height, seed, fx, page, config["dynamic"], material,
                     wet_ink=bool(printed and bleed))
     if not printed:
         return Image.fromarray(np.rint(rgb).clip(0, 255).astype(np.uint8))
@@ -323,19 +383,21 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
     if bleed:
         if need_paths:
             spread = spread_pigment(pigment, x, y, width, material, paths, scale)
-            save(Image.fromarray(spread), ink_cache)
+            bands.save(ink_cache, spread - pigment)
         else:
-            with Image.open(ink_cache) as im:
-                spread = np.asarray(im)
-        spread = spread[core]
+            spread = bands.load(ink_cache) + pigment
+    spread_core = spread[core] if spread is not None else None
     dry = pigment[core]
+    core_pickup = pickup[core] if pickup is not None else None
     if native_ink.library:
-        return Image.fromarray(native_ink.composite(rgb, dry, spread, bleed, pickup, moisture))
-    ink = dry.astype(np.float32)
-    if spread is not None:
-        gain = bleed if moisture is None else (bleed * (1 + 1.2 * moisture))[..., None]
-        np.minimum(ink + (spread - ink) * gain, 255, out=ink)
-    if pickup is not None:
-        ink *= pickup[..., None]
-    rgb *= 1 - ink / 255
-    return Image.fromarray(np.rint(rgb).clip(0, 255).astype(np.uint8))
+        result = native_ink.composite(rgb, dry, spread_core, bleed, core_pickup)
+    else:
+        ink = dry.astype(np.float32)
+        if spread_core is not None:
+            ink += (spread_core - ink) * bleed
+        if core_pickup is not None:
+            ink *= core_pickup[..., None]
+        result = np.rint(rgb * (1 - ink / 255)).clip(0, 255).astype(np.uint8)
+    for patch in wet_patches:
+        smear(result, rgb, pickup, spread, patch, bleed, halo, y0, scale)
+    return Image.fromarray(result)

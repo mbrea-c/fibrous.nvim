@@ -292,12 +292,13 @@ local function launch(opts, done)
     assert(vim.fn.mkdir(dir, "p", 448) == 1, "Could not create preview directory")
     if vector and opts.reuse and opts.reuse.vectors then
       -- Immutable layouts can be repainted while the previous result remains on screen.
+      local dpi = layout.effects and layout.effects.printer_dpi or require("fibrous.typeset.paper").default_dpi
       for name in vim.fs.dir(opts.reuse.dir) do
         if
           name:match("^sheet%-%d+%.svg$")
-          or name:match("^pigment%-%d+%-%d+%.png$")
-          or name:match("^surface%-%d+%-%d+%.png$")
-          or name:match("^spread%-%d+%-%d+%.png$")
+          or name:match("^doses%-" .. dpi .. "%-%d+%-%d+%.band$")
+          or name:match("^stock%-%d+%-%d+%.band$")
+          or name:match("^wick%-" .. dpi .. "%-%d+%-%d+%.band$")
         then
           assert(vim.uv.fs_link(opts.reuse.dir .. "/" .. name, dir .. "/" .. name))
         end

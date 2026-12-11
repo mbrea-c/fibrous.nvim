@@ -3,6 +3,7 @@ local ui = require("fibrous.inline.components")
 local mount = require("fibrous.inline.mount")
 local config = require("fibrous.typeset.style")
 local render = require("fibrous.typeset.render")
+local paper = require("fibrous.typeset.paper")
 local M = {}
 
 local automatic = "Automatic"
@@ -55,7 +56,7 @@ function M.open(style, callbacks)
 
   local function preview()
     if draft.colors == "Paper" then
-      draft.paper_effects = require("fibrous.typeset.paper").settings(draft.paper_effects)
+      draft.paper_effects = paper.settings(draft.paper_effects)
     end
     if previewed or draft.colors == "Paper" then
       local style = vim.deepcopy(original)
@@ -148,9 +149,14 @@ function M.open(style, callbacks)
       preview()
     end)
     if draft.colors == "Paper" then
-      draft.paper_effects = draft.paper_effects or require("fibrous.typeset.paper").settings()
+      draft.paper_effects = draft.paper_effects or paper.settings()
       rows[#rows + 1] =
         { comp = ui.label, props = { text = "Paper settings", style = { text_hl = "Title" } } }
+      rows[#rows + 1] = field("Printer DPI", tostring(draft.paper_effects.printer_dpi or paper.default_dpi),
+        vim.tbl_map(tostring, paper.printer_dpis), false, function(value)
+          draft.paper_effects.printer_dpi = tonumber(value)
+          preview()
+        end)
       for _, item in ipairs({
         { "grain", "Fibre texture" },
         { "bleed", "Ink bleed" },

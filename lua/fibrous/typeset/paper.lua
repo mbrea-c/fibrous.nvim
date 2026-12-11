@@ -1,4 +1,6 @@
 local M = {}
+M.default_dpi = 120
+M.printer_dpis = { 72, 96, 120, 180, 240, 300 }
 M.defaults = {
   grain = { on = true, amount = 67 },
   bleed = { on = true, amount = 55 },
@@ -23,6 +25,8 @@ function M.settings(values)
       assert(vim.tbl_contains({ 1, 2, 6, 24 }, effect.count), key .. " frequency must be 1, 2, 6 or 24")
     end
   end
+  if result.printer_dpi == nil then result.printer_dpi = M.default_dpi end
+  assert(vim.tbl_contains(M.printer_dpis, result.printer_dpi), "unsupported Paper printer DPI")
   return result
 end
 return M

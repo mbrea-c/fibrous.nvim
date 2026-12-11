@@ -74,7 +74,7 @@ assert shadow < shadow_tail < 0 < lip
 assert abs(shadow_tail) > 3 * abs(light_tail)
 assert np.all(fold(distance, 0, 0, 0) == 0)
 assert fold(1, 0.35, 0, 0) < lip
-density = stain(
+density, _ = stain(
     x - 40 * (0.95 + 0.13 * arc_x),
     1.2 * (y - 24 * (0.85 + 0.19 * arc_y)),
     40 * (0.18 + 0.08 * radius),

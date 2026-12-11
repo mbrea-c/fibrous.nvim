@@ -63,22 +63,58 @@ pub unsafe extern "C" fn spread_pigment(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn print_pigment(
+pub unsafe extern "C" fn print_coverage(
     n: usize, paper: *const [f32; 3], dry: *const Pixel, spread: *const Pixel,
-    bleed: f32, pickup: *const f32, moisture: *const f32, out: *mut Pixel,
+    bleed: f32, pickup: *const f32, out: *mut Pixel,
 ) {
     let paper = slice::from_raw_parts(paper, n);
     let dry = slice::from_raw_parts(dry, n);
     let out = slice::from_raw_parts_mut(out, n);
     for i in 0..n {
-        let gain = if moisture.is_null() { bleed } else { bleed * (1. + 1.2 * *moisture.add(i)) };
         let transfer = if pickup.is_null() { 1. } else { *pickup.add(i) };
         out[i] = std::array::from_fn(|ch| {
             let mut ink = dry[i][ch] as f32;
             if !spread.is_null() {
-                ink = (ink + ((*spread.add(i))[ch] as f32 - ink) * gain).min(255.);
+                ink += ((*spread.add(i))[ch] as f32 - ink) * bleed;
             }
-            (paper[i][ch] * (1. - ink * transfer / 255.)).round_ties_even().clamp(0., 255.) as u8
+            (paper[i][ch] * (1. - ink * transfer / 255.) + 0.5) as u8
         });
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn deposit_dots(
+    w: usize, h: usize, src: *const Pixel,
+    ow: usize, nx: usize, ix: *const i32, wx: *const u16,
+    oh: usize, ny: usize, iy: *const i32, wy: *const u16, dst: *mut Pixel,
+) {
+    let src = slice::from_raw_parts(src, w * h);
+    let mut across = vec![[0u16; 3]; ow * h];
+    for (row, dest) in src.chunks_exact(w).zip(across.chunks_exact_mut(ow)) {
+        if row.iter().all(|&p| p == [0; 3]) { continue; }
+        for (x, pixel) in dest.iter_mut().enumerate() {
+            let mut sum = [128u32; 3];
+            for t in x * nx..(x + 1) * nx {
+                let sample = row[*ix.add(t) as usize];
+                for ch in 0..3 { sum[ch] += sample[ch] as u32 * *wx.add(t) as u32; }
+            }
+            *pixel = sum.map(|value| (value >> 8) as u16);
+        }
+    }
+    // Accumulate contiguous scanlines so LLVM can vectorize this pass.
+    let mut sums = vec![[0u32; 3]; ow];
+    for (y, row) in slice::from_raw_parts_mut(dst, ow * oh).chunks_exact_mut(ow).enumerate() {
+        sums.fill([32768; 3]);
+        for t in y * ny..(y + 1) * ny {
+            let weight = *wy.add(t) as u32;
+            if weight == 0 { continue; }
+            let base = *iy.add(t) as usize * ow;
+            for (sum, sample) in sums.iter_mut().zip(&across[base..base + ow]) {
+                for ch in 0..3 { sum[ch] += sample[ch] as u32 * weight; }
+            }
+        }
+        for (pixel, sum) in row.iter_mut().zip(&sums) {
+            *pixel = sum.map(|v| (v >> 16).min(255) as u8);
+        }
     }
 }

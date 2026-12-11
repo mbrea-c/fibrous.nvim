@@ -98,7 +98,7 @@
               export FIBROUS_CAIRO="${pkgs.cairo}/lib/libcairo${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export FIBROUS_RSVG="${pkgs.librsvg}/lib/librsvg-2${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export PYTHONDONTWRITEBYTECODE=1
-              exec ${pkgs.python3.withPackages (ps: [ps.pillow ps.numpy])}/bin/python3 "$@"
+              exec ${pkgs.python3.withPackages (ps: [ps.pillow ps.numpy ps.zstandard])}/bin/python3 "$@"
             ''} "$out/bin/fibrous-typeset-python3"
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               ln -s ${pkgs.fontconfig}/bin/fc-match "$out/bin/fibrous-typeset-fc-match"

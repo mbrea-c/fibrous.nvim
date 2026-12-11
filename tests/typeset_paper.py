@@ -21,25 +21,61 @@ assert set(ranked("sample", "coffee", 0)[:2]) <= set(ranked("sample", "coffee", 
 
 
 def printed_marks(root):
-    # Solid white in a bitmap or vector is unprinted paper. A solid black
-    # patch leaves only the small variations in ink transfer to measure.
-    def render(name, body, grain, coffee, bleed):
+    def render(name, body, grain, coffee, bleed, width=160, dpi=120):
         directory = root / name
         directory.mkdir(exist_ok=True)
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 144">' + body + '</svg>'
         (directory / "sheet-1.svg").write_text(svg)
         effects = {k: dict(on=bool(v), amount=v, count=24) for k, v in
                    dict(grain=grain, coffee=coffee, bleed=bleed, crease=0).items()}
-        paint(directory, dict(width=160, row_px=16, dynamic=False, slice_rows=32,
+        effects["printer_dpi"] = dpi
+        paint(directory, dict(width=width, row_px=16, dynamic=False, slice_rows=32,
                               background="ffffff", seed="sample", effects=effects), workers=1)
         return np.asarray(Image.open(directory / "page-1.png")).astype(float)
 
     patch = '<rect width="120" height="144" fill="{}"/>'
     blank = render("blank", "", 100, 0, 0)
     assert np.array_equal(render("white", patch.format("white"), 100, 0, 0), blank)
-    black = render("black", patch.format("black"), 100, 0, 0)[:, :, 0]
-    assert 4 < black.std() and black.max() < 65, "grain should lift small patches inside solid ink"
-    assert np.corrcoef(black.ravel(), blank[:, :, 1].ravel())[0, 1] > 0.6
+    # At the default strength and terminal display size, measure transfer in
+    # the interior of ordinary body-colour strokes against their own stock.
+    strokes = ''.join(f'<rect x="{x}" y="4" width="3" height="136" fill="#302921"/>'
+                      for x in range(3, 117, 6))
+    def display(image):
+        h, w = image.shape[:2]
+        return image.reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
+    def press(name, body, grain):
+        return display(render(name, body, grain, 0, 55, width=320))
+    stock = press("rough-stock", "", 67)
+    print_ink = press("rough-strokes", strokes, 67)
+    smooth = press("smooth-strokes", strokes, 0)
+    smooth_stock = press("smooth-stock", "", 0)
+    density = 1 - print_ink[..., 0] / stock[..., 0]
+    reference = 1 - smooth[..., 0] / smooth_stock[..., 0]
+    core = reference > 0.78
+    transfer = density[core] / reference[core]
+    assert np.mean(transfer < 0.65) > 0.035, "paper remains hidden inside printed strokes"
+    assert np.mean(transfer > 0.85) > 0.55, "sound regions of strokes should stay dark"
+    assert np.corrcoef(1 - transfer, stock[..., 1][core])[0, 1] > 0.4
+
+    # These two rectangles put the same ink into one 120-dpi address (0.6 pt).
+    # At 240 dpi their positions are distinguishable. At both zoom levels
+    # the printed spot has a continuous shoulder and a rounded contour.
+    def spot(offset, dpi, width):
+        body = f'<rect x="{30 + offset}" y="30" width=".3" height=".6" fill="black"/>'
+        return render(f"spot-{offset}-{dpi}-{width}", body, 0, 0, 0, width, dpi)[..., 0]
+    left, right = (spot(offset, 120, 1200) for offset in (0, .3))
+    assert np.abs(left - right).max() <= 2, "sub-dot position survived the print head"
+    fine, fine_right = (spot(offset, 240, 1200) for offset in (0, .3))
+    assert np.abs(fine - fine_right).max() > 30
+    same = '<rect x="30" y="30" width=".3" height=".6" fill="black"/>'
+    for dpi, expected in ((120, left), (240, fine), (120, left)):
+        actual = render("switch-dpi", same, 0, 0, 0, 1200, dpi)[..., 0]
+        assert np.array_equal(actual, expected), "printer setting reused the wrong deposits"
+    tile = 242 - left[295:312, 295:312]
+    assert len(np.unique(tile)) > 10, "hard square pixels in a magnified deposit"
+    assert tile[7, 8] > tile[5, 8] > tile[5, 5] + 5
+    small = spot(0, 120, 600)
+    assert np.abs(left.reshape(720, 2, 600, 2).mean(axis=(1, 3)) - small).max() < 3
 
     stripes = ''.join(f'<path d="M{x} 0v144" stroke="#225b9c"/>' for x in range(0, 120, 5))
     dry_stock = render("stock", "", 0, 0, 60)
@@ -50,6 +86,22 @@ def printed_marks(root):
     assert extra.max() > 0.08, "coffee should spread pigment beyond merely tinting the stock"
     assert np.max(np.abs(extra[wet_stock[:, :, 0] == dry_stock[:, :, 0]])) < 0.01
     assert np.array_equal(dry, render("stripes", stripes, 0, 0, 60)), "cached ink retained a coffee mark"
+
+    # Remove the coffee colour from the measurement. A moving ink film lifts
+    # pigment on one edge AND carries it into paper beyond the dry fringe.
+    def coffee_print(name, body, amount):
+        return display(render(name, body, 67, amount, 55, width=320))[..., 0]
+    bare = coffee_print("bare", "", 0)
+    stained = coffee_print("bare", "", 46)
+    before = 1 - coffee_print("ring", stripes, 0) / bare
+    after = 1 - coffee_print("ring", stripes, 46) / stained
+    rim = (bare - stained) > 7
+    assert np.sum(rim & (before - after > .12)) > 10, "coffee did not lift ink from strokes"
+    assert np.sum(rim & (before < .14) & (after - before > .14)) > 10, "missing transported ink"
+    assert np.max(np.abs(after[bare == stained] - before[bare == stained])) < .01
+    dry_off = display(render("bleed-off", stripes, 67, 0, 0, width=320))[..., 0] / bare
+    wet_off = display(render("bleed-off", stripes, 67, 46, 0, width=320))[..., 0] / stained
+    assert np.max(np.abs(wet_off - dry_off)) < .012, "disabling bleed should stop coffee transport"
 
 
 def main():
@@ -104,6 +156,9 @@ def main():
             )
 
         whole, slices = render(296, 1), render(7, 3)
+        with patch("paint.BAND", 193):
+            shifted = render(294, 1)
+        assert np.abs(whole.astype(int) - shifted.astype(int)).max() <= 1, "ink changed at band boundaries"
         # Changing material settings reuses the exact pigment bands, even
         # when Dynamic splits one long page between worker processes.
         with patch("paint.text_bounds", side_effect=AssertionError("remeasured cached glyphs")):

@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image
 from paper import paint_paper
+from press import printed_band
 from png import save
 from svg import Sheet, link_boxes, text_bounds
 
@@ -43,20 +44,9 @@ def paint_band(config, page, raster, origin, height):
     if config.get("effects"):
         halo = halo_pixels(width, page.width_pt)
         directory = page.source.parent
-        cache = directory / f"pigment-{page.number}-{origin}.png"
-        if cache.exists():
-            with Image.open(cache) as im:
-                pigment = np.asarray(im)
-        else:
-            raw = raster(width, height + 2 * halo, origin - halo)
-            # Cairo channels are premultiplied. Alpha minus each channel is
-            # precisely the amount of cyan, magenta or yellow to deposit.
-            argb = raw.view(np.uint8).reshape(*raw.shape, 4)
-            alpha, rgb = ((argb[..., 3:], argb[..., 2::-1]) if sys.byteorder == "little"
-                          else (argb[..., :1], argb[..., 1:]))
-            pigment = np.empty((*raw.shape, 3), dtype=np.uint8)
-            np.subtract(alpha, rgb, out=pigment)
-            save(Image.fromarray(pigment), cache)
+        dpi = config["effects"].get("printer_dpi", 120)
+        cache = directory / f"doses-{dpi}-{page.number}-{origin}.band"
+        pigment = printed_band(raster, page, width, origin - halo, height + 2 * halo, dpi, cache)
         return paint_paper(pigment, origin - halo, halo, config, page.number,
                            width / (page.width_pt * 96 / 72), page.height_pt * 96 / 72, directory)
     raw = raster(width, height, origin, config["background"])
@@ -117,7 +107,8 @@ def batches(pages, config, workers):
             yield page, config, 0, page.rows, None
             continue
         bands = range(0, page.pixel_height, BAND)
-        if all((page.source.parent / f"pigment-{page.number}-{y}.png").is_file() for y in bands):
+        dpi = config["effects"].get("printer_dpi", 120)
+        if all((page.source.parent / f"doses-{dpi}-{page.number}-{y}.band").is_file() for y in bands):
             for start in range(0, page.rows, batch_rows):
                 yield page, config, start, min(start + batch_rows, page.rows), None
             continue
@@ -152,17 +143,26 @@ def paint_fixed(pool, pages, config, workers):
     # One physical page is one terminal image, but its canonical bands are
     # independent. Assemble one page at a time to bound the parent's memory.
     width = config["width"]
-    for page in pages:
+
+    def schedule(page):
         height = page.pixel_height
         step = max(1, math.ceil(height / BAND / workers)) * BAND
         tasks = ((page, config, y, min(y + step, height)) for y in range(0, height, step))
-        tile = Image.new("RGB", (width, height))
-        for y, rows, data in pool.imap_unordered(fixed_part, tasks):
+        return pool.imap_unordered(fixed_part, tasks)
+
+    parts = schedule(pages[0])
+    for i, page in enumerate(pages):
+        tile = Image.new("RGB", (width, page.pixel_height))
+        for y, rows, data in parts:
             tile.paste(Image.frombytes("RGB", (width, rows), data), (0, y))
+        # Paint the next sheet while the parent encodes this one. Keep at
+        # most one sheet of worker replies in flight.
+        if i + 1 < len(pages):
+            parts = schedule(pages[i + 1])
         save(tile, page.source.parent / f"page-{page.first_image}.png")
 
 
-def reuse_fixed(pages, previous):
+def reuse_fixed(pages, previous, dpi):
     pending = []
     for page in pages:
         old = previous / page.source.name
@@ -175,13 +175,13 @@ def reuse_fixed(pages, previous):
         if tuple(map(float, root.attrib["viewBox"].split()[2:])) != (page.width_pt, page.height_pt):
             pending.append(page)
             continue
-        equal = filecmp.cmp(old, page.source, shallow=False)
+        equal = (previous / f"doses-{dpi}-{page.number}-0.band").is_file() and filecmp.cmp(old, page.source, shallow=False)
         # Stock belongs to this paper and page geometry. Text-dependent layers
         # and final pixels can be linked only when the compiled SVG also agrees.
-        for prefix in ("surface", "spread", "pigment"):
-            if equal or prefix == "surface":
+        for prefix in ("stock", f"wick-{dpi}", f"doses-{dpi}"):
+            if equal or prefix == "stock":
                 for y in range(0, page.pixel_height, BAND):
-                    path = previous / f"{prefix}-{page.number}-{y}.png"
+                    path = previous / f"{prefix}-{page.number}-{y}.band"
                     if path.is_file():
                         os.link(path, page.source.parent / path.name)
         if equal:
@@ -236,7 +236,7 @@ def paint(directory, config, workers=None):
 
     pending = pages
     if not dynamic and config.get("effects") and config.get("previous"):
-        pending = reuse_fixed(pages, Path(config["previous"]))
+        pending = reuse_fixed(pages, Path(config["previous"]), config["effects"].get("printer_dpi", 120))
 
     if workers is None:
         cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
