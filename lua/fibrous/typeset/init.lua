@@ -117,7 +117,7 @@ function Handle:request(opts)
   for _, name in ipairs({
     "pandoc",
     "typst",
-    (opts.layout.dynamic or opts.layout.effects) and "python3" or nil,
+    (opts.layout.dynamic or opts.layout.effects) and "inkgrain" or nil,
   }) do
     if vim.fn.executable(render.tool(name)) == 0 then
       state.phase, state.error = "unavailable", { stage = name, message = "Missing " .. name }

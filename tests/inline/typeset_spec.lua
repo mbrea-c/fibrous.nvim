@@ -90,6 +90,50 @@ describe("typeset Markdown", function()
     local top, bottom = visibility:visible_rows(2)
     assert(top == 17 and bottom == 27)
   end)
+  it("requires Inkgrain for Dynamic and Paper previews and works without Python", function()
+    local typeset, render = require("fibrous.typeset"), require("fibrous.typeset.render")
+    local image = require("fibrous.image")
+    local tool, start, provider = render.tool, render.start, image.provider
+    local missing = vim.fn.tempname()
+    local inkgrain_available, checks = true, {}
+    render.tool = function(name)
+      checks[name] = true
+      if name == "python3" or (name == "inkgrain" and not inkgrain_available) then
+        return missing
+      end
+      return vim.v.progpath
+    end
+    render.start = function()
+      return function() end
+    end
+    image.provider = function()
+      return { provider = "kitty" }
+    end
+    local handle = typeset.new()
+    local ok, err = pcall(function()
+      local function request(paper, colors)
+        handle:request({
+          text = "Printer dependency test",
+          cwd = vim.fn.getcwd(),
+          layout = render.options(40, { w = 8, h = 16 }, paper, { colors = colors }),
+        })
+        return handle:snapshot()
+      end
+      assert.equal("queued", request("Dynamic", "Editor").phase)
+      assert.equal("queued", request("A4", "Paper").phase)
+      assert.is_true(checks.inkgrain)
+      assert.is_nil(checks.python3)
+
+      inkgrain_available = false
+      local status = request("A5", "Paper")
+      assert.equal("unavailable", status.phase)
+      assert.same({ stage = "inkgrain", message = "Missing inkgrain" }, status.error)
+      assert.equal("queued", request("A5", "Print").phase)
+    end)
+    handle:dispose()
+    render.tool, render.start, image.provider = tool, start, provider
+    assert(ok, err)
+  end)
   it("shares equal jobs and keeps stale completions out of a panel's current revision", function()
     local typeset, render = require("fibrous.typeset"), require("fibrous.typeset.render")
     local image = require("fibrous.image")
