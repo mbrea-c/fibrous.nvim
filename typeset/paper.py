@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 import bands
 import native_ink
+from press import DEFAULT_DPI
 
 
 def sample(seed, kind, slot, field):
@@ -77,7 +78,7 @@ def stock(x, y, width, seed, pixel_index):
     return pixels
 
 
-def stain(u, v, radius, phase, pulp, grain, wet_ink=False):
+def stain(u, v, radius, phase, pulp, grain):
     theta = np.arctan2(v, u)
     r = radius * (
         1
@@ -98,15 +99,8 @@ def stain(u, v, radius, phase, pulp, grain, wet_ink=False):
     tide = np.exp(-((d / band) ** 2)) * (0.72 + 0.25 * grain) + 0.45 * np.exp(
         -(((d + band * 0.9) / (0.75 + 0.34 * pulp)) ** 2)
     )
-    inside = np.clip(-d / 5, 0, 1)
-    wet = 0.105 * inside * (0.76 + 0.45 * pulp)
-    density = (
-        broken * tide + wet + 0.14 * broken * np.exp(-(((d + band * 2.5) / 1.2) ** 2))
-    )
-    tint = np.clip(132 * density, 0, 135)
-    # The middle of a dried stain can be pale even though it was fully wet.
-    water = np.maximum(inside * (0.50 + 0.13 * pulp), tint / 135) if wet_ink else None
-    return tint, water
+    density = broken * (tide + 0.14 * np.exp(-(((d + band * 2.5) / 1.2) ** 2)))
+    return np.clip(132 * density, 0, 135)
 
 
 def fold(d, pressure, pulp, grain):
@@ -203,7 +197,7 @@ def fibre_layers(base, shape, width, y0, scale, seed, need_paths):
     return image, np.asarray(mask) if mask is not None else None
 
 
-def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_ink):
+def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_ink, halo):
     wet_patches = []
     span = 1024 if dynamic else height
     for kind in ("coffee", "crease"):
@@ -238,25 +232,26 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_i
             # shadow. Blank paper never needs trigonometry or two noise maps.
             left, right = np.searchsorted(x[0], [center_x - rx, center_x + rx])
             top, bottom = np.searchsorted(y[:, 0], [center_y - ry, center_y + ry])
-            if left == right or top == bottom:
+            start, stop = max(top, halo), min(bottom, halo + len(rgb))
+            if left == right or start >= stop:
                 continue
+            # Only wet ink needs ring contact on the other side of a band boundary.
+            if kind != "coffee" or not wet_ink:
+                top, bottom = start, stop
             xx, yy = x[:, left:right], y[top:bottom]
-            patch = rgb[top:bottom, left:right]
+            patch = rgb[start-halo:stop-halo, left:right]
             pulp = noise(xx, yy, 6.6, 6.2, width, material + 68)
             grain = noise(xx, yy, 0.9, 1.2, width, material + 70)
             px, py = xx - center_x, yy - center_y
             u, v = px * cosa + py * sina, py * cosa - px * sina
             strength = effect["amount"] / 100
             if kind == "coffee":
-                density, water = stain(
-                    u, 1.2 * v, radius, a, pulp, grain, wet_ink
-                )
-                blend(patch, [145, 94, 48], strength * density / 255)
-                if water is not None:
-                    water = np.maximum(strength * water - 0.025, 0)
-                    if water.any():
-                        wet_patches.append((top, bottom, left, right, center_x, center_y,
-                                            radius, strength, cosa, sina, water))
+                density = stain(u, 1.2 * v, radius, a, pulp, grain)
+                blend(patch, [145, 94, 48], strength * density[start-top:stop-top] / 255)
+                if wet_ink:
+                    contact = np.maximum(strength * density / 135 - 0.025, 0)
+                    if contact[start-top:stop-top].any():
+                        wet_patches.append((top, left, center_x, center_y, radius, strength, cosa, sina, contact))
             else:
                 taper = np.clip((half - np.abs(u)) / max(1, half * 0.32), 0, 1)
                 taper = taper * taper * (3 - 2 * taper)
@@ -273,47 +268,50 @@ def wear(rgb, x, y, width, height, seed, effects, page, dynamic, material, wet_i
     return wet_patches
 
 
-def smear(result, stock_rgb, pickup, spread, patch, bleed, halo, y0, scale):
-    """Carry a film of ink towards the coffee rim, leaving a lighter trailing edge."""
-    top, bottom, left, right, cx, cy, radius, strength, cosa, sina, water = patch
-    rows, cols = slice(top, bottom), slice(left, right)
-    # Read into the neighbouring band's halo, but only write this band's core.
-    pad = math.ceil(10 * scale) + 2
-    sx, sy = max(0, left - pad), max(0, top + halo - pad)
-    source = spread[sy:bottom + halo + pad, sx:right + pad]
-    if not source.any():
-        return
-    if pickup is not None:
-        contact = pickup[sy:bottom + halo + pad, sx:right + pad]
-        source = np.rint(source * contact[..., None]).astype(np.uint8)
-    image = Image.fromarray(source)
-    x, y = left, top + halo
-    cx, cy = cx * scale, cy * scale - y0
-    size = (right - left, bottom - top)
+def smear(result, stock_rgb, pigment, pickup, spread, patch, bleed, halo, y0, scale):
+    """Move a little printed ink between two wet points on the cup rim."""
+    top, left, cx, cy, radius, strength, cosa, sina, contact = patch
+    start = max(halo - top, 0)
+    stop = min(halo + len(result) - top, len(contact))
+    row, col = np.nonzero(contact[start:stop])
+    row += start
+    y, x = row + top, col + left
+    wet = contact[row, col]
     travel = math.sqrt(strength * bleed)
-    distance = min(0.5, 5.8 * travel / radius)
-    drift = 3.5 * travel * scale
+    radial = min(0.5, 2.3 * travel / radius)
+    drift = 1.2 * travel * scale
+    sx = col - radial * (x - cx * scale) - drift * cosa
+    sy = row - radial * (y + y0 - cy * scale) - drift * sina
+    ix, iy = np.floor(sx).astype(int), np.floor(sy).astype(int)
+    fx, fy = (sx - ix).astype(np.float32), (sy - iy).astype(np.float32)
 
-    def sample_flow(fraction):
-        # An outward radial flow has a simple inverse affine map. Integrate
-        # along its short path so a displaced stroke leaves a soft trail.
-        f = distance * fraction
-        affine = (1 - f, 0, x - sx + (cx - x) * f - fraction * drift * cosa,
-                  0, 1 - f, y - sy + (cy - y) * f - fraction * drift * sina)
-        return image.transform(size, Image.Transform.AFFINE, affine, Image.Resampling.BILINEAR)
+    def ink_at(y, x):
+        dry = pigment[y, x].astype(np.float32)
+        ink = dry + bleed * (spread[y, x] - dry)
+        if pickup is not None:
+            ink *= pickup[y, x, None]
+        return ink
 
-    carried = np.asarray(Image.blend(sample_flow(0.45), sample_flow(1), 0.72), dtype=np.float32)
-    wet_print = stock_rgb[rows, cols] * (1 - carried / 255)
-    mobility = np.minimum(0.90, 2.35 * np.sqrt(bleed * water))
-    region = result[rows, cols]
-    region[:] = np.rint(region + (wet_print - region) * mobility[..., None]).clip(0, 255)
+    # Bilinear sampling of a short outward flow. A dry endpoint contributes
+    # nothing, even when its neighbour sits directly on the brown line.
+    ink = ink_at(y, x)
+    change = np.zeros_like(ink)
+    for dx, wx in ((0, 1 - fx), (1, fx)):
+        for dy, wy in ((0, 1 - fy), (1, fy)):
+            xx = np.clip(ix + dx, 0, contact.shape[1] - 1)
+            yy = np.clip(iy + dy, 0, contact.shape[0] - 1)
+            mobility = 0.52 * np.sqrt(bleed * np.minimum(wet, contact[yy, xx]))
+            change += (ink_at(yy + top, xx + left) - ink) * (wx * wy * mobility)[:, None]
+    rows = y - halo
+    pixels = stock_rgb[rows, x] * (1 - (ink + change) / 255)
+    result[rows, x] = np.rint(pixels).clip(0, 255)
 
 
 @lru_cache(8)
 def ink_transfer(grain):
     green = np.arange(256, dtype=np.float32)
     relief = np.clip((green[:, None] - 232) / 22 + (green[None, :] - 229) / 19, 0, 1)
-    return 1 - (0.86 * grain * (2 - grain)) * relief * relief * (3 - 2 * relief)
+    return 1 - (0.38 * grain) * relief * relief * (3 - 2 * relief)
 
 
 def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
@@ -327,7 +325,7 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
     grain = fx["grain"]["amount"] / 100 if fx["grain"]["on"] else 0
     bleed = fx["bleed"]["amount"] / 100 if fx["bleed"]["on"] else 0
     stock_cache = directory / f"stock-{page}-{y0+halo}.band"
-    dpi = fx.get("printer_dpi", 120)
+    dpi = fx.get("printer_dpi", DEFAULT_DPI)
     ink_cache = directory / f"wick-{dpi}-{page}-{y0+halo}.band"
     need_stock = grain and not stock_cache.exists()
     printed = bool(pigment.any())
@@ -375,8 +373,8 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
     else:
         rgb = np.empty((h - 2 * halo, w, 3), dtype=np.float32)
         rgb[:] = [242, 235, 220]
-    wet_patches = wear(rgb, x, y[core], width, height, seed, fx, page, config["dynamic"], material,
-                    wet_ink=bool(printed and bleed))
+    wet_patches = wear(rgb, x, y, width, height, seed, fx, page, config["dynamic"], material,
+                    wet_ink=bool(printed and bleed), halo=halo)
     if not printed:
         return Image.fromarray(np.rint(rgb).clip(0, 255).astype(np.uint8))
     spread = None
@@ -399,5 +397,5 @@ def paint_paper(pigment, y0, halo, config, page, scale, height, directory):
             ink *= core_pickup[..., None]
         result = np.rint(rgb * (1 - ink / 255)).clip(0, 255).astype(np.uint8)
     for patch in wet_patches:
-        smear(result, rgb, pickup, spread, patch, bleed, halo, y0, scale)
+        smear(result, rgb, pigment, pickup, spread, patch, bleed, halo, y0, scale)
     return Image.fromarray(result)

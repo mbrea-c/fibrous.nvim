@@ -1,5 +1,5 @@
 local M = {}
-M.default_dpi = 120
+M.default_dpi = 240
 M.printer_dpis = { 72, 96, 120, 180, 240, 300 }
 M.defaults = {
   grain = { on = true, amount = 67 },

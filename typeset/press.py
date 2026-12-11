@@ -9,6 +9,7 @@ import native_ink
 
 # A radial Gaussian drop separates into two one-dimensional profiles. Its
 # integral gives each display pixel the ink inside its area, even on zoom-out.
+DEFAULT_DPI = 240
 RADIUS = 1.5
 SIGMA = 0.37
 POSITION = np.linspace(-RADIUS, RADIUS, 4097)

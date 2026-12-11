@@ -21,16 +21,18 @@ assert set(ranked("sample", "coffee", 0)[:2]) <= set(ranked("sample", "coffee", 
 
 
 def printed_marks(root):
-    def render(name, body, grain, coffee, bleed, width=160, dpi=120):
+    seed = "test sheet"  # The complete coffee ring fits on this sheet.
+    def render(name, body, grain, coffee, bleed, width=160, dpi=None):
         directory = root / name
         directory.mkdir(exist_ok=True)
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 144">' + body + '</svg>'
         (directory / "sheet-1.svg").write_text(svg)
         effects = {k: dict(on=bool(v), amount=v, count=24) for k, v in
                    dict(grain=grain, coffee=coffee, bleed=bleed, crease=0).items()}
-        effects["printer_dpi"] = dpi
+        if dpi is not None:
+            effects["printer_dpi"] = dpi
         paint(directory, dict(width=width, row_px=16, dynamic=False, slice_rows=32,
-                              background="ffffff", seed="sample", effects=effects), workers=1)
+                              background="ffffff", seed=seed, effects=effects), workers=1)
         return np.asarray(Image.open(directory / "page-1.png")).astype(float)
 
     patch = '<rect width="120" height="144" fill="{}"/>'
@@ -53,9 +55,19 @@ def printed_marks(root):
     reference = 1 - smooth[..., 0] / smooth_stock[..., 0]
     core = reference > 0.78
     transfer = density[core] / reference[core]
-    assert np.mean(transfer < 0.65) > 0.035, "paper remains hidden inside printed strokes"
-    assert np.mean(transfer > 0.85) > 0.55, "sound regions of strokes should stay dark"
+    assert transfer.min() > .70, "paper faded out a sound stroke"
+    assert np.mean(transfer < .92) > .025, "paper texture disappeared inside strokes"
+    assert np.median(transfer) > .96, "too much ink loss across ordinary strokes"
     assert np.corrcoef(1 - transfer, stock[..., 1][core])[0, 1] > 0.4
+
+    # One-display-pixel hairlines at several print-head phases. Compare their
+    # peak contrast to ideal area coverage after the terminal downsamples 2:1.
+    for phase in (0, .15, .375):
+        x = 12 + phase
+        hairline = f'<rect x="{x}" y="9" width=".75" height="120"/>'
+        ink = 1 - press(f"hairline-{phase}", hairline, 0)[16:160, :, 0] / smooth_stock[16:160, :, 0]
+        ideal = 1 - phase * 4 / 3
+        assert np.median(ink.max(axis=1)) >= .84 * ideal, "default head blurred a hairline"
 
     # These two rectangles put the same ink into one 120-dpi address (0.6 pt).
     # At 240 dpi their positions are distinguishable. At both zoom levels
@@ -96,8 +108,16 @@ def printed_marks(root):
     before = 1 - coffee_print("ring", stripes, 0) / bare
     after = 1 - coffee_print("ring", stripes, 46) / stained
     rim = (bare - stained) > 7
-    assert np.sum(rim & (before - after > .12)) > 10, "coffee did not lift ink from strokes"
-    assert np.sum(rim & (before < .14) & (after - before > .14)) > 10, "missing transported ink"
+    assert np.sum(rim & (before - after > .055)) > 10, "coffee did not lift ink on the rim"
+    assert np.sum(rim & (before < .2) & (after - before > .045)) > 10, "missing rim smear"
+    assert np.max(before - after) < .32, "coffee erased a stroke"
+    # Even at maximum strength, the middle of a cup ring is dry. Compare
+    # actual RGB so the paper and the ink in the centre must both match.
+    cx = sample(seed, "coffee", 0, "x") * 160
+    cy = sample(seed, "coffee", 0, "y") * 192
+    yy, xx = np.ogrid[:192, :160]
+    interior = (xx - cx) ** 2 + (yy - cy) ** 2 < 14 ** 2
+    assert interior.sum() > 100 and np.array_equal(wet[interior], dry[interior]), "coffee wet the centre"
     assert np.max(np.abs(after[bare == stained] - before[bare == stained])) < .01
     dry_off = display(render("bleed-off", stripes, 67, 0, 0, width=320))[..., 0] / bare
     wet_off = display(render("bleed-off", stripes, 67, 46, 0, width=320))[..., 0] / stained

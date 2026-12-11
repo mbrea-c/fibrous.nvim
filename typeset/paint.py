@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image
 from paper import paint_paper
-from press import printed_band
+from press import DEFAULT_DPI, printed_band
 from png import save
 from svg import Sheet, link_boxes, text_bounds
 
@@ -44,7 +44,7 @@ def paint_band(config, page, raster, origin, height):
     if config.get("effects"):
         halo = halo_pixels(width, page.width_pt)
         directory = page.source.parent
-        dpi = config["effects"].get("printer_dpi", 120)
+        dpi = config["effects"].get("printer_dpi", DEFAULT_DPI)
         cache = directory / f"doses-{dpi}-{page.number}-{origin}.band"
         pigment = printed_band(raster, page, width, origin - halo, height + 2 * halo, dpi, cache)
         return paint_paper(pigment, origin - halo, halo, config, page.number,
@@ -107,7 +107,7 @@ def batches(pages, config, workers):
             yield page, config, 0, page.rows, None
             continue
         bands = range(0, page.pixel_height, BAND)
-        dpi = config["effects"].get("printer_dpi", 120)
+        dpi = config["effects"].get("printer_dpi", DEFAULT_DPI)
         if all((page.source.parent / f"doses-{dpi}-{page.number}-{y}.band").is_file() for y in bands):
             for start in range(0, page.rows, batch_rows):
                 yield page, config, start, min(start + batch_rows, page.rows), None
@@ -236,7 +236,7 @@ def paint(directory, config, workers=None):
 
     pending = pages
     if not dynamic and config.get("effects") and config.get("previous"):
-        pending = reuse_fixed(pages, Path(config["previous"]), config["effects"].get("printer_dpi", 120))
+        pending = reuse_fixed(pages, Path(config["previous"]), config["effects"].get("printer_dpi", DEFAULT_DPI))
 
     if workers is None:
         cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1

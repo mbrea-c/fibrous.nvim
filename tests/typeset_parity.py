@@ -74,7 +74,7 @@ assert shadow < shadow_tail < 0 < lip
 assert abs(shadow_tail) > 3 * abs(light_tail)
 assert np.all(fold(distance, 0, 0, 0) == 0)
 assert fold(1, 0.35, 0, 0) < lip
-density, _ = stain(
+density = stain(
     x - 40 * (0.95 + 0.13 * arc_x),
     1.2 * (y - 24 * (0.85 + 0.19 * arc_y)),
     40 * (0.18 + 0.08 * radius),
@@ -85,6 +85,6 @@ density, _ = stain(
 check(
     [145, 94, 48],
     density,
-    "ea3d74190b99e4b7b3bdb1e56623a914fe611d7d04351cefd50dc9490082882e",
+    "0e205dcd1c8936e8d53024e2e0bd2a4e724acdfa82c49e5847a9dd74c013806f",
 )
 print("Stock and coffee match the specimen; fibre paths, ink cores and crease lighting verified")
