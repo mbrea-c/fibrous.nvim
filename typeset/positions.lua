@@ -117,7 +117,9 @@ function Pandoc(doc)
   local sidecar = os.getenv("FIBROUS_TYPESET_FENCES")
   local fences = {}
   local links = os.getenv("FIBROUS_TYPESET_LINKS")
+  local resolve_image, image_definitions = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE), "images.lua" }))
   doc = doc:walk({
+    Image = resolve_image,
     Link = function(link)
       if not links or links == "" then return end
       urls[#urls + 1] = link.target
@@ -162,6 +164,9 @@ function Pandoc(doc)
         break
       end
     end
+  end
+  if #image_definitions > 0 then
+    doc.blocks:insert(1, pandoc.RawBlock("typst", table.concat(image_definitions, "\n")))
   end
   return doc
 end

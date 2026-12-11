@@ -179,6 +179,7 @@ return function(ctx, props)
         cwd = props.base_dir or vim.fn.getcwd(),
         seed = props.seed or "preview",
         anchors = false,
+        remote_images = props.remote_images,
         prefetch = handle.prefetch,
         layout = render.options(width, cell, props.paper or "Dynamic", props.style or {}, props.surface_hl, props.leading_marker_hl),
       })
@@ -194,6 +195,7 @@ return function(ctx, props)
     image.epoch(),
     props.text,
     props.base_dir or false,
+    props.remote_images or false,
     props.seed or false,
     props.leading_marker_hl or false,
     props.style or false,

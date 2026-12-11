@@ -100,7 +100,7 @@ function Handle:request(opts)
     return
   end
   local key = vim.fn.sha256(opts.text)
-    .. vim.fn.sha256(vim.inspect({ opts.cwd, opts.layout, opts.seed, opts.anchors, opts.allow_raw }))
+    .. vim.fn.sha256(vim.inspect({ opts.cwd, opts.layout, opts.seed, opts.anchors, opts.allow_raw, opts.remote_images }))
   self.prefetch = opts.prefetch
   local image = require("fibrous.image")
   local epoch = image.epoch()

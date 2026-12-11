@@ -71,6 +71,7 @@
           typeset-tools = pkgs.runCommand "fibrous-typeset-tools" {} ''
             mkdir -p "$out/bin"
             ln -s ${pkgs.pandoc}/bin/pandoc "$out/bin/fibrous-typeset-pandoc"
+            ln -s ${pkgs.curl}/bin/curl "$out/bin/fibrous-typeset-curl"
             ln -s ${pkgs.writeShellScript "typeset-typst" ''
               export TYPST_FONT_PATHS="''${TYPST_FONT_PATHS:+$TYPST_FONT_PATHS:}${pkgs.dejavu_fonts}/share/fonts"
               exec ${pkgs.typst}/bin/typst "$@"
@@ -238,12 +239,13 @@
       # `nix flake check` runs the full test suite in the build sandbox, in a
       # fully isolated headless Neovim (no user config, no plugins).
       checks = forAllSystems (pkgs: {
-        typeset = pkgs.runCommandLocal "fibrous-typeset-paper" { nativeBuildInputs = [pkgs.typst pkgs.pandoc]; } ''
+        typeset = pkgs.runCommandLocal "fibrous-typeset-paper" { nativeBuildInputs = [pkgs.typst pkgs.pandoc pkgs.curl]; } ''
           export HOME="$TMPDIR"
           painter=${self.packages.${pkgs.stdenv.hostPlatform.system}.typeset-tools}/bin/fibrous-typeset-python3
           "$painter" ${self}/tests/typeset_parity.py
           "$painter" ${self}/tests/typeset_paper.py
           "$painter" ${self}/tests/typeset_markdown.py
+          "$painter" ${self}/tests/typeset_images.py
           touch "$out"
         '';
         package = pkgs.runCommandLocal "fibrous-package" { nativeBuildInputs = [ pkgs.neovim ]; } ''
