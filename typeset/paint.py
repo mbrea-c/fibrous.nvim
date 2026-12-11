@@ -15,8 +15,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image
 from paper import paint_paper
-from png import atomic_file, save
-from svg import HREF, SVG, Sheet, link_boxes, text_bounds
+from png import save
+from svg import Sheet, link_boxes, text_bounds
 
 
 BAND = 256
@@ -38,75 +38,54 @@ def halo_pixels(width, width_pt):
     return max(4, math.ceil(14 * width / (width_pt * 96 / 72)))
 
 
-def paint_band(directory, config, page, sheet, white, origin, bh):
-    width, effects = config["width"], config.get("effects")
-    if effects:
-        # Immutable pre-composite rasters are reusable across settings edits.
-        halo = halo_pixels(width, sheet.bounds.width)
-        cache = directory / f"mask-{page}-{origin}.npz"
+def paint_band(config, page, raster, origin, height):
+    width = config["width"]
+    if config.get("effects"):
+        halo = halo_pixels(width, page.width_pt)
+        directory = page.source.parent
+        cache = directory / f"pigment-{page.number}-{origin}.png"
         if cache.exists():
-            with np.load(cache) as data:
-                black, light = data["black"], data["white"]
+            with Image.open(cache) as im:
+                pigment = np.asarray(im)
         else:
-            black = sheet.tile(width, bh + 2 * halo, origin - halo)
-            light = white.tile(width, bh + 2 * halo, origin - halo)
-            with atomic_file(cache) as stream:
-                np.savez_compressed(stream, black=black, white=light)
-        band = paint_paper(
-            black,
-            light,
-            origin - halo,
-            halo,
-            config,
-            page,
-            width / (sheet.bounds.width * 96 / 72),
-            sheet.bounds.height * 96 / 72,
-            directory,
-        )
-    else:
-        raw = sheet.tile(width, bh, origin, config["background"])
-        band = Image.frombytes(
-            "RGB",
-            (width, bh),
-            raw.tobytes(),
-            "raw",
-            "BGRX" if sys.byteorder == "little" else "XRGB",
-        )
-
-    return band
+            raw = raster(width, height + 2 * halo, origin - halo)
+            # Cairo channels are premultiplied. Alpha minus each channel is
+            # precisely the amount of cyan, magenta or yellow to deposit.
+            argb = raw.view(np.uint8).reshape(*raw.shape, 4)
+            alpha, rgb = ((argb[..., 3:], argb[..., 2::-1]) if sys.byteorder == "little"
+                          else (argb[..., :1], argb[..., 1:]))
+            pigment = np.empty((*raw.shape, 3), dtype=np.uint8)
+            np.subtract(alpha, rgb, out=pigment)
+            save(Image.fromarray(pigment), cache)
+        return paint_paper(pigment, origin - halo, halo, config, page.number,
+                           width / (page.width_pt * 96 / 72), page.height_pt * 96 / 72, directory)
+    raw = raster(width, height, origin, config["background"])
+    return Image.frombytes("RGB", (width, height), raw.tobytes(), "raw",
+                           "BGRX" if sys.byteorder == "little" else "XRGB")
 
 
 @contextmanager
-def sheets(page, config, xml=None):
-    root = ET.fromstring(xml) if xml is not None else ET.parse(page.source).getroot()
-    sheet = white = None
+def rasterizer(page, xml=None):
+    # A material-only repaint can use cached pigment for every band.
+    sheet = None
+    def raster(*args):
+        nonlocal sheet
+        if sheet is None:
+            root = ET.fromstring(xml) if xml is not None else ET.parse(page.source).getroot()
+            sheet = Sheet(root)
+        return sheet.tile(*args)
     try:
-        if config.get("effects"):
-            glyphs = [e for e in root.iter(SVG + "use")
-                      if e.get(HREF, e.get("href", "")).startswith("#g")
-                      and e.get("fill", "#000000") in ("#302921", "#000000")]
-            for glyph in glyphs:
-                glyph.set("fill", "#000")
-            sheet = Sheet(root)
-            for glyph in glyphs:
-                glyph.set("fill", "#fff")
-            white = Sheet(root)
-        else:
-            sheet = Sheet(root)
-
-        yield sheet, white
+        yield raster
     finally:
         if sheet is not None:
             sheet.close()
-        if white is not None:
-            white.close()
 
 
 def paint_batch(task):
     page, config, start, stop, xml = task
     directory = page.source.parent
     width, row_px = config["width"], config["row_px"]
-    with sheets(page, config, xml) as (sheet, white):
+    with rasterizer(page, xml) as raster:
         band, band_top = None, -1
         for row in range(start, stop, page.stride):
             index = page.first_image + row // page.stride
@@ -118,13 +97,13 @@ def paint_batch(task):
                 origin = cursor // BAND * BAND
                 if band_top != origin:
                     bh = min(page.pixel_height - origin, BAND)
-                    band = paint_band(directory, config, page.number, sheet, white, origin, bh)
+                    band = paint_band(config, page, raster, origin, bh)
                     band_top = origin
                 end = min(y + height, band_top + band.height)
                 tile.paste(band.crop((0, cursor - band_top, width, end - band_top)), (0, cursor - y))
                 cursor = end
             out = directory / f"page-{index}.png"
-            if white is None:
+            if not config.get("effects"):
                 tile.save(out)
             else:
                 save(tile, out)
@@ -136,6 +115,11 @@ def batches(pages, config, workers):
         batch_rows = max(1, math.ceil(images / (2 * workers))) * page.stride
         if not config.get("effects") or images == 1 or workers == 1:
             yield page, config, 0, page.rows, None
+            continue
+        bands = range(0, page.pixel_height, BAND)
+        if all((page.source.parent / f"pigment-{page.number}-{y}.png").is_file() for y in bands):
+            for start in range(0, page.rows, batch_rows):
+                yield page, config, start, min(start + batch_rows, page.rows), None
             continue
         root = ET.parse(page.source).getroot()
         bounds = text_bounds(root)
@@ -156,10 +140,10 @@ def fixed_part(task):
     page, config, top, bottom = task
     width = config["width"]
     part = Image.new("RGB", (width, bottom - top))
-    with sheets(page, config) as (sheet, white):
+    with rasterizer(page) as raster:
         for y in range(top, bottom, BAND):
             height = min(BAND, bottom - y)
-            band = paint_band(page.source.parent, config, page.number, sheet, white, y, height)
+            band = paint_band(config, page, raster, y, height)
             part.paste(band, (0, y - top))
     return top, part.height, part.tobytes()
 
@@ -194,10 +178,10 @@ def reuse_fixed(pages, previous):
         equal = filecmp.cmp(old, page.source, shallow=False)
         # Stock belongs to this paper and page geometry. Text-dependent layers
         # and final pixels can be linked only when the compiled SVG also agrees.
-        for prefix, ext in (("stock", "png"), ("ink", "png"), ("mask", "npz")):
-            if equal or prefix == "stock":
+        for prefix in ("surface", "spread", "pigment"):
+            if equal or prefix == "surface":
                 for y in range(0, page.pixel_height, BAND):
-                    path = previous / f"{prefix}-{page.number}-{y}.{ext}"
+                    path = previous / f"{prefix}-{page.number}-{y}.png"
                     if path.is_file():
                         os.link(path, page.source.parent / path.name)
         if equal:

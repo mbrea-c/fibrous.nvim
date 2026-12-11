@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "typeset"))
-from paper import random_at, stock, fibre_layers, ink, stain, fold, noise
+from paper import random_at, stock, fibre_layers, spread_pigment, stain, fold, noise
 
 
 def grid(scale):
@@ -33,27 +33,25 @@ assert list(random_at(seed, np.arange(4)) * 2**32) == [
 ]
 x, y = grid(2)
 base = stock(x, y, 40, seed, np.arange(80 * 48).reshape(48, 80))
-check(
-    base,
-    np.full((48, 80), 255),
-    "96d86205e17bdd32b054dfdfd31a00404f5ef1a49e7c0b859a614478e45da525",
+assert hashlib.sha256(base.tobytes()).hexdigest() == (
+    "95d298b2c0405522f5a127af69c36bef39ae929fde51bc6d14ca5e6bff42eae6"
 )
 x, y = grid(3)
-mask = np.zeros((72, 120))
-mask[14:53, 24:28] = mask[12:16, 21:43] = 1
-mask[27:29, 49:51] = 128 / 255
+mask = np.zeros((72, 120, 3), dtype=np.uint8)
+mask[14:53, 24:28] = mask[12:16, 21:43] = [255, 128, 0]
+mask[27:29, 49:51] = [128, 64, 0]
 # A single absorbent fibre crossing the stroke should carry ink along its
 # length without filling nearby untouched paper or washing out the stroke.
-path = np.zeros(mask.shape, dtype=np.uint8)
+path = np.zeros(mask.shape[:2], dtype=np.uint8)
 path[30, 25:40] = 255
-cover, tint = ink(mask, x, y, 40, seed, path, 3)
-assert cover[30, 33] > .06 and cover[31, 33] == 0
-assert cover[30, 35] == 0, "wick extends more than seven pixels at 3x"
-assert np.all(cover[18:50, 25:27] == 1)
-assert np.allclose(tint[18:50, 25:27], [48, 41, 33])
+cover = spread_pigment(mask, x, y, 40, seed, path, 3)
+assert cover[30, 33, 0] > 15 and not cover[31, 33].any()
+assert not cover[30, 35].any(), "wick extends more than seven pixels at 3x"
+assert np.all(cover[18:50, 25:27] == [255, 128, 0])
+assert not cover[:, :, 2].any(), "wick added a pigment absent from the source"
 path[30, 30:33] = 0
-dry, _ = ink(mask, x, y, 40, seed, path, 3)
-assert dry[30, 33] == 0
+dry = spread_pigment(mask, x, y, 40, seed, path, 3)
+assert not dry[30, 33].any()
 
 # Ink still follows exactly the same fibres when the texture switch is off.
 sheet = np.full((256, 256, 3), 225, dtype=np.uint8)

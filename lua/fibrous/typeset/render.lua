@@ -294,9 +294,9 @@ local function launch(opts, done)
       for name in vim.fs.dir(opts.reuse.dir) do
         if
           name:match("^sheet%-%d+%.svg$")
-          or name:match("^mask%-%d+%-%d+%.npz$")
-          or name:match("^stock%-%d+%-%d+%.png$")
-          or name:match("^ink%-%d+%-%d+%.png$")
+          or name:match("^pigment%-%d+%-%d+%.png$")
+          or name:match("^surface%-%d+%-%d+%.png$")
+          or name:match("^spread%-%d+%-%d+%.png$")
         then
           assert(vim.uv.fs_link(opts.reuse.dir .. "/" .. name, dir .. "/" .. name))
         end

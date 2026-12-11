@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import tempfile
+from unittest.mock import patch
 import sys
 import numpy as np
 from PIL import Image
@@ -17,6 +18,40 @@ import native_ink
 assert round(sample("sample", "coffee", 0, "x"), 6) == 0.005206
 assert round(sample("sample", "crease", 0, "y"), 6) == 0.616308
 assert set(ranked("sample", "coffee", 0)[:2]) <= set(ranked("sample", "coffee", 0)[:6])
+
+
+def printed_marks(root):
+    # Solid white in a bitmap or vector is unprinted paper. A solid black
+    # patch leaves only the small variations in ink transfer to measure.
+    def render(name, body, grain, coffee, bleed):
+        directory = root / name
+        directory.mkdir(exist_ok=True)
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 144">' + body + '</svg>'
+        (directory / "sheet-1.svg").write_text(svg)
+        effects = {k: dict(on=bool(v), amount=v, count=24) for k, v in
+                   dict(grain=grain, coffee=coffee, bleed=bleed, crease=0).items()}
+        paint(directory, dict(width=160, row_px=16, dynamic=False, slice_rows=32,
+                              background="ffffff", seed="sample", effects=effects), workers=1)
+        return np.asarray(Image.open(directory / "page-1.png")).astype(float)
+
+    patch = '<rect width="120" height="144" fill="{}"/>'
+    blank = render("blank", "", 100, 0, 0)
+    assert np.array_equal(render("white", patch.format("white"), 100, 0, 0), blank)
+    black = render("black", patch.format("black"), 100, 0, 0)[:, :, 0]
+    assert 4 < black.std() and black.max() < 65, "grain should lift small patches inside solid ink"
+    assert np.corrcoef(black.ravel(), blank[:, :, 1].ravel())[0, 1] > 0.6
+
+    stripes = ''.join(f'<path d="M{x} 0v144" stroke="#225b9c"/>' for x in range(0, 120, 5))
+    dry_stock = render("stock", "", 0, 0, 60)
+    wet_stock = render("stock", "", 0, 100, 60)
+    dry = render("stripes", stripes, 0, 0, 60)
+    wet = render("stripes", stripes, 0, 100, 60)
+    extra = dry[:, :, 0] / dry_stock[:, :, 0] - wet[:, :, 0] / wet_stock[:, :, 0]
+    assert extra.max() > 0.08, "coffee should spread pigment beyond merely tinting the stock"
+    assert np.max(np.abs(extra[wet_stock[:, :, 0] == dry_stock[:, :, 0]])) < 0.01
+    assert np.array_equal(dry, render("stripes", stripes, 0, 0, 60)), "cached ink retained a coffee mark"
+
+
 def main():
     svg = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
                         '<g transform="translate(12 3)"><a href="fibrous-link:2" transform="translate(4 7)">'
@@ -24,12 +59,15 @@ def main():
     assert list(link_boxes(svg)) == [(2, 16, 10, 18, 9)]
     with tempfile.TemporaryDirectory() as temp:
         cwd = Path(temp)
+        printed_marks(cwd)
         Image.new("RGB", (100, 48), "#1373af").save(cwd / "art.png")
         source = (
             "#set page(width: 120pt, height: auto, margin: 0pt, fill: none)\n"
             "#set text(size: 11pt)\n"
             "An actual *typeset* paragraph with a long sentence.\n\n"
             '#image("art.png",width: 74pt)\n\n'
+            '#table(columns: 2, stroke: 1pt, [A], [B])\n\n'
+            '$ integral_0^1 x^2 dif x $\n\n'
             '#text(fill: rgb("#235ba4"), size: 24pt)[Blue]\n\n'
             + "\n\n".join(["`a code sample` with text"] * 12)
         )
@@ -66,6 +104,10 @@ def main():
             )
 
         whole, slices = render(296, 1), render(7, 3)
+        # Changing material settings reuses the exact pigment bands, even
+        # when Dynamic splits one long page between worker processes.
+        with patch("paint.text_bounds", side_effect=AssertionError("remeasured cached glyphs")):
+            paint(cwd / "7", dict(cfg, slice_rows=7), workers=3)
         if native_ink.library:
             library = native_ink.library
             try:
@@ -75,8 +117,13 @@ def main():
                 native_ink.library = library
             difference = np.abs(whole.astype(int) - reference.astype(int))
             assert difference.max() <= 1, ("native material differs", difference.max())
-        assert np.any(np.all(whole == [19, 115, 175], axis=2)), "image colour changed"
-        assert np.any(np.all(whole == [35, 91, 164], axis=2)), "coloured text lost its ink"
+        red, green, blue = whole.astype(int).transpose(2, 0, 1)
+        # Image and label have distinct blue inks. Both retain their hue and
+        # show material variation even inside formerly flat, opaque colours.
+        azure = (green - red > 68) & (blue - green > 25)
+        navy = (green - red > 27) & (green - red < 57) & (blue - green > 41)
+        assert azure.sum() > 1000 and red[azure].std() > 2, "flat or missing printed artwork"
+        assert navy.sum() > 80, "coloured glyphs lost their ink"
         mismatches = np.any(whole != slices, axis=2)
         assert not mismatches.any(), (mismatches.sum(), np.where(mismatches)[0][:32])
         # A physical page is one display image. A small edit should only repaint
