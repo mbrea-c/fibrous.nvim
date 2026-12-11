@@ -12,7 +12,17 @@ local function Page(ctx, props)
     file:close()
     memo.path = props.path
   end
-  return { comp = ui.image, props = { data = memo.data, cols = props.cols, rows = props.rows } }
+  local regions
+  if props.links then
+    regions = {}
+    for i, box in ipairs(props.links) do
+      regions[i] = { id = box.target, role = "link", x = box.x, y = box.y, w = box.w, h = box.h,
+        on_click = function()
+          require("fibrous.typeset.links").open(props.result, box.url, props.on_link, props.owner.rect.y)
+        end }
+    end
+  end
+  return { comp = ui.image, props = { data = memo.data, cols = props.cols, rows = props.rows, regions = regions } }
 end
 
 -- One viewport observer per buffer, regardless of the number of transcript entries.
@@ -33,10 +43,11 @@ local function schedule(group)
       for update in pairs(group.listeners) do
         update(view.topline - 1, view.height)
       end
+      group.cursor.update()
     end
   end)
 end
-local function observe(buf, update)
+local function observe(buf, box)
   local group = observers[buf]
   if not group then
     group = { buf = buf, listeners = {} }
@@ -48,16 +59,28 @@ local function observe(buf, update)
         schedule(group)
       end,
     })
+    group.cursor = require("fibrous.typeset.cursor").watch(buf, function(row, col, byte)
+      local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+      if line:sub(byte + 1, byte + 4) ~= vim.fn.nr2char(0x10eeee) then return false end
+      for _, owner in pairs(group.listeners) do
+        local rect = owner.rect
+        if rect and row >= rect.y and row < rect.y + rect.h and col >= rect.x and col < rect.x + rect.w then
+          return true
+        end
+      end
+      return false
+    end)
     group.unsubscribe = image.on_change(function()
       schedule(group)
     end)
   end
-  group.listeners[update] = true
+  group.listeners[box.update] = box
   schedule(group)
   return function()
-    group.listeners[update] = nil
+    group.listeners[box.update] = nil
     if not next(group.listeners) then
       observers[buf] = nil
+      group.cursor.close()
       group.unsubscribe()
       vim.api.nvim_del_augroup_by_id(group.id)
     end
@@ -128,7 +151,7 @@ return function(ctx, props)
         if box.stop then
           box.stop()
         end
-        box.buf, box.stop = buf, observe(buf, box.update)
+        box.buf, box.stop = buf, observe(buf, box)
       end
       schedule(observers[buf])
     end
@@ -181,6 +204,9 @@ return function(ctx, props)
   })
   local children = {}
   local result = handle.item and handle.item.result
+  ctx.use_effect(function()
+    if box.buf and observers[box.buf] then schedule(observers[box.buf]) end
+  end, { result or false })
   if result and result.offsets then
     local first, last = window(result, box.top or 0, box.height or 24)
     local used = 0
@@ -194,7 +220,8 @@ return function(ctx, props)
           comp = Page,
           key = result.pages[i],
           memo = true,
-          props = { path = result.pages[i], cols = result.cols, rows = result.heights[i] },
+          props = { path = result.pages[i], cols = result.cols, rows = result.heights[i],
+            result = result, owner = box, links = result.links and result.links[i], on_link = props.on_link },
         }
         used = offset + result.heights[i]
       end
@@ -206,7 +233,7 @@ return function(ctx, props)
     children[1] = { comp = ui.col, props = { height = status.result.total_rows } }
   else
     children[1] = props.fallback
-      or { comp = ui.markdown, props = { text = props.text, source = props.source } }
+      or { comp = ui.markdown, props = { text = props.text, source = props.source, on_link = props.on_link } }
     if status.error then
       children[2] = {
         comp = ui.label,

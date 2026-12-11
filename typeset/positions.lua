@@ -93,6 +93,7 @@ end
 
 function Pandoc(doc)
   local blocks = pandoc.Blocks({})
+  local headings, urls = {}, {}
   for _, block in ipairs(doc.blocks) do
     local range = block.attributes and block.attributes["data-pos"]
     local line = range and tonumber(range:match("^(%d+):"))
@@ -102,6 +103,7 @@ function Pandoc(doc)
         .. "y: here().position().y / 1pt)) <docshow-anchor>]"
       ):format(line)
       if block.t == "Header" then
+        headings[block.identifier] = line
         block.content:insert(1, pandoc.RawInline("typst", marker))
       else
         blocks:insert(pandoc.RawBlock("typst", marker))
@@ -114,7 +116,16 @@ function Pandoc(doc)
   doc = doc:walk({ Span = unwrap, Div = unwrap })
   local sidecar = os.getenv("FIBROUS_TYPESET_FENCES")
   local fences = {}
+  local links = os.getenv("FIBROUS_TYPESET_LINKS")
   doc = doc:walk({
+    Link = function(link)
+      if not links or links == "" then return end
+      urls[#urls + 1] = link.target
+      -- Typst omits the destination of internal links from SVG. Give every
+      -- occurrence an ID and keep the original Markdown destination alongside it.
+      link.target = "fibrous-link:" .. #urls
+      return link
+    end,
     Table = table_header,
     Div = alert,
     CodeBlock = function(block)
@@ -125,6 +136,11 @@ function Pandoc(doc)
       end
     end,
   })
+  if #urls > 0 then
+    local file = assert(io.open(links, "wb"))
+    assert(file:write(pandoc.json.encode({ urls = urls, headings = headings })))
+    assert(file:close())
+  end
   if #fences > 0 then
     local file = assert(io.open(sidecar, "wb"))
     assert(file:write(pandoc.json.encode(fences)))

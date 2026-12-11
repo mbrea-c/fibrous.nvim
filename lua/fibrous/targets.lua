@@ -97,6 +97,14 @@ function M.visit_boxes(tree, visit, subwindow, widget_mode, root_branch)
       local box = visible or node.content
       if target and box then visit(node, box, nil, node.content, branch) end
     end
+    if node.kind == "image" and node.props.regions then
+      for _, region in ipairs(node.props.regions) do
+        local box = clip.intersect(node.content, { x = node.content.x + region.x,
+          y = node.content.y + region.y, w = region.w, h = region.h })
+        box = clip.visible(node, box)
+        if box.w > 0 and box.h > 0 then visit(node, box, region, nil, branch) end
+      end
+    end
     if node.kind == "text" and node.line_runs then
       for li, runs in ipairs(node.line_runs) do
         local x = node.content.x

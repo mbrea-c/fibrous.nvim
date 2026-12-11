@@ -9,6 +9,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "typeset"))
 from paint import paint
+from svg import link_boxes
+import xml.etree.ElementTree as ET
 from paper import sample, ranked
 import native_ink
 
@@ -16,6 +18,10 @@ assert round(sample("sample", "coffee", 0, "x"), 6) == 0.005206
 assert round(sample("sample", "crease", 0, "y"), 6) == 0.616308
 assert set(ranked("sample", "coffee", 0)[:2]) <= set(ranked("sample", "coffee", 0)[:6])
 def main():
+    svg = ET.fromstring('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
+                        '<g transform="translate(12 3)"><a href="fibrous-link:2" transform="translate(4 7)">'
+                        '<rect width="18" height="9"/></a></g></svg>')
+    assert list(link_boxes(svg)) == [(2, 16, 10, 18, 9)]
     with tempfile.TemporaryDirectory() as temp:
         cwd = Path(temp)
         Image.new("RGB", (100, 48), "#1373af").save(cwd / "art.png")
@@ -24,6 +30,7 @@ def main():
             "#set text(size: 11pt)\n"
             "An actual *typeset* paragraph with a long sentence.\n\n"
             '#image("art.png",width: 74pt)\n\n'
+            '#text(fill: rgb("#235ba4"), size: 24pt)[Blue]\n\n'
             + "\n\n".join(["`a code sample` with text"] * 12)
         )
         subprocess.run(
@@ -69,6 +76,7 @@ def main():
             difference = np.abs(whole.astype(int) - reference.astype(int))
             assert difference.max() <= 1, ("native material differs", difference.max())
         assert np.any(np.all(whole == [19, 115, 175], axis=2)), "image colour changed"
+        assert np.any(np.all(whole == [35, 91, 164], axis=2)), "coloured text lost its ink"
         mismatches = np.any(whole != slices, axis=2)
         assert not mismatches.any(), (mismatches.sum(), np.where(mismatches)[0][:32])
         # A physical page is one display image. A small edit should only repaint

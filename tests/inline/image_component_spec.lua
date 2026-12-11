@@ -72,6 +72,26 @@ describe("ui.image", function()
     root:unmount()
   end)
 
+  require("tests.inline.free_cursor")("activates only the linked cells of a raster", function()
+    local opened = 0
+    local app = require("fibrous.inline.mount").floating(ui.image, {
+      b64 = png_b64(80, 40), regions = { { id = 1, role = "link", x = 2, y = 1, w = 3, h = 1,
+        on_click = function() opened = opened + 1 end } },
+    }, { width = 12, height = 4 })
+    vim.api.nvim_set_current_win(app.winid)
+    local function enter(col)
+      vim.api.nvim_win_set_cursor(app.winid, {2, vim.fn.virtcol2col(app.winid, 2, col) - 1})
+      vim.api.nvim_feedkeys(vim.keycode("<CR>"), "xt", false)
+    end
+    enter(2)
+    assert.equal(0, opened)
+    enter(3)
+    assert.equal(1, opened)
+    local boxes = require("fibrous.targets").targets({winid = app.winid, kinds = {"link"}})
+    assert.equal(1, #boxes)
+    app.unmount()
+  end)
+
   it("releases (deletes) on unmount", function()
     local _, root = mount({ b64 = png_b64(30, 40) })
     assert.equal(1, #written)

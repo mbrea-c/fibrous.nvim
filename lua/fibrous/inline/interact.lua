@@ -127,7 +127,7 @@ local function text_node_at(node, x, y)
       return found
     end
   end
-  if node.kind == "text" and node.line_runs then
+  if (node.kind == "text" and node.line_runs) or (node.kind == "image" and node.props.regions) then
     return node
   end
   return nil
@@ -450,6 +450,16 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
       return nil
     end
     local content = node.content
+    if node.kind == "image" then
+      if clip.contains(content, x, row) then
+        for _, region in ipairs(node.props.regions) do
+          if clip.contains(region, x - content.x, row - content.y) then
+            return region, node, content.x + region.x
+          end
+        end
+      end
+      return nil
+    end
     local runs = node.line_runs[row - content.y + 1]
     if not runs then
       return nil
@@ -523,7 +533,8 @@ function M.attach(host, root_winid, mouse, subwins, target, keys, anchor)
     -- FibrousHover cue.
     local function paint(row, x)
       local run, node = run_at(row, x)
-      local key = (run and run.id and (run.hover_hl or run.on_click)) and { fiber = node.fiber, id = run.id }
+      -- Recolouring a Kitty placeholder would change its encoded image ID.
+      local key = (run and node.kind == "text" and run.id and (run.hover_hl or run.on_click)) and { fiber = node.fiber, id = run.id }
         or nil
       if key and span_shown and span_shown.fiber == key.fiber and span_shown.id == key.id and span_present() then
         return -- same span, overlay intact

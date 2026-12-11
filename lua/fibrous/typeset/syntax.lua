@@ -22,6 +22,11 @@ local function attributes(group)
   return {}
 end
 
+function M.inline_code_color(background)
+  local hl = attributes("@markup.raw.markdown_inline")
+  return hl.reverse and (hl.bg or background) or hl.fg
+end
+
 local function styled(text, hl)
   local args = {}
   local fg = hl.reverse and hl.bg or hl.fg

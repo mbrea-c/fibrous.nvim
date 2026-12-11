@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 from paper import paint_paper
 from png import atomic_file, save
-from svg import HREF, SVG, Sheet, text_bounds
+from svg import HREF, SVG, Sheet, link_boxes, text_bounds
 
 
 BAND = 256
@@ -83,7 +83,8 @@ def sheets(page, config, xml=None):
     try:
         if config.get("effects"):
             glyphs = [e for e in root.iter(SVG + "use")
-                      if e.get(HREF, e.get("href", "")).startswith("#g")]
+                      if e.get(HREF, e.get("href", "")).startswith("#g")
+                      and e.get("fill", "#000000") in ("#302921", "#000000")]
             for glyph in glyphs:
                 glyph.set("fill", "#000")
             sheet = Sheet(root)
@@ -231,6 +232,24 @@ def paint(directory, config, workers=None):
     if not pages:
         raise ValueError("No sheets produced")
 
+    links = []
+    if config.get("has_links"):
+        for page, origin in zip(pages, origins):
+            xs = config["cols"] / page.width_pt
+            ys = origin["rows_per_pt"]
+            for target, x, y, w, h in link_boxes(ET.parse(page.source).getroot()):
+                # Assign cells by their centres. Keep a narrow label hittable.
+                left = max(0, math.floor(x * xs + 0.5))
+                right = min(config["cols"], max(left + 1, math.floor((x + w) * xs + 0.5)))
+                top = max(0, math.floor(y * ys + 0.5))
+                end = min(page.rows, max(top + 1, math.floor((y + h) * ys + 0.5)))
+                while right > left and top < end:
+                    tile, row = divmod(top, page.stride)
+                    height = min(end - top, page.stride - row)
+                    links.append(dict(target=target, page=page.first_image + tile,
+                                      x=left, y=row, w=right-left, h=height))
+                    top += height
+
     pending = pages
     if not dynamic and config.get("effects") and config.get("previous"):
         pending = reuse_fixed(pages, Path(config["previous"]))
@@ -258,7 +277,7 @@ def paint(directory, config, workers=None):
     else:
         for task in tasks:
             paint_batch(task)
-    return dict(heights=heights, offsets=offsets, origins=origins, total_rows=total,
+    return dict(heights=heights, offsets=offsets, origins=origins, links=links, total_rows=total,
                 vectors=len(files), bytes=sum(p.stat().st_size for p in directory.iterdir()),
                 pixel_height=heights[0] * row_px if dynamic else pages[-1].pixel_height)
 

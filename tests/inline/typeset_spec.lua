@@ -15,6 +15,33 @@ describe("typeset Markdown", function()
     assert(layout.settings:find('fill: rgb("#145582")', 1, true))
     assert(render.options(40, cell, "A4", { colors = "Print" }, "TestTypesetBubble").background == "ffffff")
   end)
+  it("uses the Markdown inline code foreground in Editor and distinct ink on paper", function()
+    local render = require("fibrous.typeset.render")
+    local name = "@markup.raw.markdown_inline"
+    local saved = vim.api.nvim_get_hl(0, { name = name, link = true, create = false })
+    vim.api.nvim_set_hl(0, name, { fg = 0x9e53ac })
+    local function rules(mode)
+      return render.options(40, { w = 8, h = 16 }, "Dynamic", { colors = mode }).settings
+    end
+    local editor, print, paper = rules("Editor"), rules("Print"), rules("Paper")
+    vim.api.nvim_set_hl(0, name, saved)
+    assert(editor:find('#show raw.where(block: false): set text(fill: rgb("#9e53ac"))', 1, true))
+    for _, settings in ipairs({ print, paper }) do
+      assert(settings:find("#show raw.where(block: false): set text(fill:", 1, true))
+      assert(not settings:find("9e53ac", 1, true))
+    end
+  end)
+  it("uses blue underlined links on dark and light surfaces", function()
+    local render = require("fibrous.typeset.render")
+    vim.api.nvim_set_hl(0, "TestTypesetDark", { bg = 0x121212 })
+    vim.api.nvim_set_hl(0, "TestTypesetLight", { bg = 0xf0f0f0 })
+    local function link(surface)
+      local settings = render.options(40, { w = 8, h = 16 }, "Dynamic", {}, surface).settings
+      return assert(settings:match('#show link: set text%(fill: rgb%("(#%x+)"%)%)'))
+    end
+    assert.equal("#82b7ff", link("TestTypesetDark"))
+    assert.equal("#205ca8", link("TestTypesetLight"))
+  end)
   it("reports entry-relative viewport rows inside a long entry", function()
     local visibility = require("fibrous.inline.visibility").new({ estimate = 3 })
     visibility:measure(1, 8)

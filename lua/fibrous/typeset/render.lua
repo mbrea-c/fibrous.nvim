@@ -79,6 +79,12 @@ function M.options(width, cell, paper, style, surface_hl, marker_hl)
     ),
     "#set text(" .. table.concat(text, ", ") .. ")",
   }
+  local code = (material or print_mode) and 0x75415c or syntax.inline_code_color(bg) or fg
+  rules[#rules + 1] = ('#show raw.where(block: false): set text(fill: rgb("#%06x"))'):format(code)
+  local r, g, b = bit.rshift(bg, 16), bit.band(bit.rshift(bg, 8), 255), bit.band(bg, 255)
+  local dark = not material and (299 * r + 587 * g + 114 * b < 144000)
+  local blue = dark and 0x82b7ff or 0x205ca8
+  rules[#rules + 1] = ('#show link: set text(fill: rgb("#%06x"))'):format(blue)
   if marker_hl then
     local color = not (material or print_mode) and M.editor_colors(marker_hl).fg or fg
     rules[#rules + 1] = ('#let fibrous-marker-color = rgb("#%06x")'):format(color or fg)
@@ -110,6 +116,7 @@ end
 local function launch(opts, done)
   local dir = vim.fn.tempname()
   local layout = opts.layout
+  local link_data = opts.reuse and opts.reuse.link_data
   local vector = layout.dynamic or layout.effects ~= nil
   local filter = assets .. "/positions.lua"
   local stage = "pandoc"
@@ -193,6 +200,8 @@ local function launch(opts, done)
   local function paint(anchors)
     local config = {
       width = layout.cols * layout.cell.w * 2,
+      cols = layout.cols,
+      has_links = link_data ~= nil,
       row_px = layout.cell.h * 2,
       dynamic = layout.dynamic,
       background = layout.background,
@@ -203,6 +212,15 @@ local function launch(opts, done)
     }
     run({ tool("python3"), assets .. "/paint.py", dir }, vim.json.encode(config), function(output)
       local manifest = vim.json.decode(output)
+      local regions = {}
+      for _, box in ipairs(manifest.links or {}) do
+        local page = box.page
+        box.url = link_data.urls[box.target]
+        if box.url then
+          regions[page] = regions[page] or {}
+          table.insert(regions[page], box)
+        end
+      end
       local source_anchors = vim.deepcopy(anchors)
       local paths = {}
       for i = 1, #manifest.heights do
@@ -229,6 +247,9 @@ local function launch(opts, done)
         vectors = manifest.vectors,
         bytes = manifest.bytes,
         source_anchors = source_anchors,
+        links = regions,
+        link_data = link_data,
+        base_dir = opts.cwd,
       }, nil)
     end)
   end
@@ -253,7 +274,7 @@ local function launch(opts, done)
             publish(json)
           end
         end
-        if opts.anchors == false then
+        if opts.anchors == false and not (link_data and link_data.internal) then
           return complete("[]")
         end
         run(
@@ -281,6 +302,7 @@ local function launch(opts, done)
       return paint(vim.deepcopy(opts.reuse.source_anchors or {}))
     end
     local fences = dir .. "/fences.json"
+    local links = dir .. "/links.json"
     run(
       {
         tool("pandoc"),
@@ -295,6 +317,14 @@ local function launch(opts, done)
       },
       opts.text,
       function(typ)
+        if vim.fn.filereadable(links) == 1 then
+          link_data = vim.json.decode(table.concat(vim.fn.readfile(links), "\n"))
+          for _, url in ipairs(link_data.urls) do
+            if url:sub(1, 1) == "#" then link_data.internal = true; break end
+          end
+          vector = true
+          vim.uv.fs_unlink(links)
+        end
         local definitions = ""
         if layout.syntax_revision and vim.fn.filereadable(fences) == 1 then
           definitions = syntax.definitions(vim.json.decode(table.concat(vim.fn.readfile(fences), "\n")))
@@ -327,7 +357,7 @@ local function launch(opts, done)
           convert(table.concat(bindings, "\n") .. "\n" .. document)
         end)
       end,
-      { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "",
+      { FIBROUS_TYPESET_FENCES = layout.syntax_revision and fences or "", FIBROUS_TYPESET_LINKS = links,
         FIBROUS_TYPESET_MARKER = layout.prompt_marker and "1" or "" }
     )
   end)

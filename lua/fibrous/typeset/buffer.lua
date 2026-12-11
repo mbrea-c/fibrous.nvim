@@ -16,6 +16,7 @@ local function release(page, buf)
 end
 
 function M.clear(s)
+  if s.cursor then s.cursor.close(); s.cursor = nil end
   for _, page in pairs(s.visible) do
     release(page, s.body)
   end
@@ -55,11 +56,43 @@ local function place(buf, top, spec, row_text)
   return { spec = spec, marks = marks }
 end
 
+local function bind_links(s, win)
+  -- The page consists of virtual text over empty lines. Let the native cursor
+  -- visit its display columns without padding the entire document.
+  vim.wo[win][0].virtualedit = "all"
+  local function activate(row, col)
+    local result = s.result
+    if not result or not result.links then return end
+    for index, page in pairs(s.visible) do
+      if row >= page.top and row < page.top + page.spec.rows and page.path == result.pages[index] then
+        for _, box in ipairs(result.links[index] or {}) do
+          if col >= box.x and col < box.x + box.w and row >= page.top + box.y
+              and row < page.top + box.y + box.h then
+            require("fibrous.typeset.links").open(result, box.url, s.on_link, 0)
+            return
+          end
+        end
+      end
+    end
+  end
+  vim.keymap.set("n", "<CR>", function()
+    if api.nvim_get_current_win() == win then activate(vim.fn.line(".") - 1, vim.fn.virtcol(".") - 1) end
+  end, { buffer = s.body, desc = "Open typeset link" })
+  vim.keymap.set("n", "<LeftRelease>", function()
+    local mouse = vim.fn.getmousepos()
+    if mouse.winid == win and mouse.line > 0 then
+      local info = vim.fn.getwininfo(win)[1]
+      activate(mouse.line - 1, mouse.wincol - 1 - info.textoff + vim.fn.winsaveview().leftcol)
+    end
+  end, { buffer = s.body, desc = "Open typeset link under pointer" })
+end
+
 function M.draw(s)
   local win = vim.fn.win_findbuf(s.body)[1]
   if not win or s.closed then
     return
   end
+  if s.body_win ~= win then bind_links(s, win) end
   s.body_win = win
   local result = s.result
   if image.provider().provider ~= "kitty" or not result then
@@ -131,11 +164,22 @@ function M.draw(s)
       s.visible[index].path = path
     end
   end
+  if not s.cursor then
+    s.cursor = require("fibrous.typeset.cursor").watch(s.body, function(row, col)
+      for _, page in pairs(s.visible) do
+        if row >= page.top and row < page.top + page.spec.rows and col < page.spec.cols then return true end
+      end
+      return false
+    end)
+  else
+    s.cursor.update()
+  end
 end
 
 -- Dedicated natively scrolling viewport used by document editors. The parent
 -- owns its buffer, current immutable result and scroll synchronization.
 function M.component(_, props)
+  props.viewport.on_link = props.on_link
   return {
     comp = require("fibrous.inline.components").raw_buffer,
     props = {

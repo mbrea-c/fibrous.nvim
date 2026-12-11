@@ -88,6 +88,45 @@ SVG = "{http://www.w3.org/2000/svg}"
 HREF = "{http://www.w3.org/1999/xlink}href"
 
 
+measure = bind(rsvg, "rsvg_handle_get_geometry_for_layer", integer, ptr, C.c_char_p,
+               C.POINTER(Rectangle), C.POINTER(Rectangle), C.POINTER(Rectangle), ptr)
+
+
+def link_boxes(root):
+    """Measure Typst's link rectangles in page points, including ancestor transforms."""
+    probe = ET.Element(root.tag, root.attrib)
+    ids = []
+
+    def visit(node, transforms):
+        transform = node.get("transform")
+        if transform:
+            transforms = (*transforms, transform)
+        if node.tag == SVG + "a":
+            href = node.get("href", node.get(HREF, ""))
+            if href.startswith("fibrous-link:") and href[13:].isdigit():
+                for rect in node.findall(SVG + "rect"):
+                    shape = ET.SubElement(probe, rect.tag, dict(rect.attrib))
+                    shape.set("id", f"link-{len(ids)}")
+                    shape.set("transform", " ".join((*transforms, rect.get("transform", ""))).strip())
+                    ids.append(int(href[13:]))
+        elif node.tag in (SVG + "g", SVG + "svg"):
+            for child in node:
+                visit(child, transforms)
+
+    visit(root, ())
+    if not ids:
+        return
+    sheet = Sheet(probe)
+    try:
+        for i, target in enumerate(ids):
+            ink, box = Rectangle(), Rectangle()
+            if measure(sheet.handle, f"#link-{i}".encode(), C.byref(sheet.bounds),
+                       C.byref(ink), C.byref(box), None) and box.width > 0 and box.height > 0:
+                yield target, box.x, box.y, box.width, box.height
+    finally:
+        sheet.close()
+
+
 def glyph_bounds(root):
     """Measure each glyph once, in the same coordinate system used by librsvg."""
     probe = ET.Element(root.tag, root.attrib)
@@ -95,8 +134,6 @@ def glyph_bounds(root):
     glyphs = [sym.get("id") for sym in probe.iter(SVG + "symbol") if sym.get("id", "").startswith("g")]
     for glyph in glyphs:
         ET.SubElement(probe, SVG + "use", {HREF: "#" + glyph, "id": "bounds-" + glyph})
-    measure = bind(rsvg, "rsvg_handle_get_geometry_for_layer", integer, ptr, C.c_char_p,
-                   C.POINTER(Rectangle), C.POINTER(Rectangle), C.POINTER(Rectangle), ptr)
     sheet = Sheet(probe)
     bounds = {}
     try:

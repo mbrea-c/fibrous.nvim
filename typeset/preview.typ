@@ -27,6 +27,11 @@ $endif$
   doc
 }
 #show figure.where(kind: table): set figure.caption(position: top)
+#show link: it => context {
+  let ink = text.fill
+  show raw.where(block: false): set text(fill: ink)
+  underline(it)
+}
 $if(title)$
 #align(center)[#text(size: 1.5em, weight: "bold")[$title$]]
 $endif$

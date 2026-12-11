@@ -55,6 +55,20 @@ with tempfile.TemporaryDirectory() as tmp:
                        {"language": "unknown-lang", "text": "  a&b"}], entries
     assert "#fibrous-fences.at(0)" in preview and "#fibrous-fences.at(1)" in preview
     assert "#fibrous-fences" not in subprocess.check_output(cmd, input=nested, text=True)
+    links = Path(tmp) / "links.json"
+    linked = subprocess.check_output(cmd, input="# Intro\n\n[one][r], [`two`](#intro)\n\n[r]: https://example.org/a\n",
+                                     text=True, env={**os.environ, "FIBROUS_TYPESET_LINKS": str(links)})
+    metadata = json.loads(links.read_text())
+    assert metadata["urls"] == ["https://example.org/a", "#intro"], metadata
+    assert metadata["headings"]["intro"] == 1, metadata
+    assert 'fibrous-link:1' in linked and 'fibrous-link:2' in linked
+    # Inline code in a link keeps the link ink and underline.
+    styles = ('#show raw.where(block: false): set text(fill: rgb("#993311"))\n'
+              '#show link: set text(fill: rgb("#205ca8"))\n')
+    subprocess.run(["typst", "compile", "-", f"{tmp}/linked.svg"],
+                   input=styles + linked, text=True, check=True)
+    painted = Path(tmp, "linked.svg").read_text()
+    assert 'stroke="#205ca8"' in painted and 'fill="#993311"' not in painted
     for fill in ("111111", "eeeeee"):
         source = f'#set text(fill: rgb("#{fill}"))\n' + doc
         subprocess.run(["typst", "compile", "-", f"{tmp}/page-{{p}}.svg"], input=source, text=True, check=True)
